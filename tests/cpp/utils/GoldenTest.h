@@ -26,10 +26,13 @@ extern bool g_updateGoldenFlag;
 class GoldenTestBase {
 
 public:
-    GoldenTestBase(std::string ext) :
-        GoldenTestBase(
-            findSlangRoot() / "tests" / "cpp" / "golden" /
-            (Catch::getCurrentContext().getResultCapture()->getCurrentTestName() + ext)) {}
+    /// Return the golden path for the running test with the requested extension.
+    static std::filesystem::path pathForTest(const std::string& extension) {
+        return findSlangRoot() / "tests" / "cpp" / "golden" /
+               (Catch::getCurrentContext().getResultCapture()->getCurrentTestName() + extension);
+    }
+
+    GoldenTestBase(std::string ext) : GoldenTestBase(pathForTest(ext)) {}
 
     explicit GoldenTestBase(std::filesystem::path goldenFilePath) :
         m_goldenFilePath(std::move(goldenFilePath)), m_updateGolden(g_updateGoldenFlag) {

@@ -274,13 +274,16 @@ public:
     void insert();
 };
 
+/// Records source text with annotations for the elements found while scanning a document.
 template<typename ElementT>
 class DocumentScanner {
 public:
-    // Word lookups also resolve from the position at a word's end; scanners using them pass
-    // perCharacter so that markers only cover the characters of each word.
-    explicit DocumentScanner(bool perCharacter) : perCharacter(perCharacter) {}
+    /// Uses .sv goldens with comment annotations when svOutput is enabled.
+    explicit DocumentScanner(bool perCharacter, bool svOutput = false) :
+        test(GoldenTest::pathForTest(svOutput ? ".sv" : ".out")), svOutput(svOutput),
+        perCharacter(perCharacter) {}
 
+    /// Writes source lines and annotations for each contiguous range of matching elements.
     void scanDocument(DocumentHandle hdl) {
         auto doc = hdl.doc;
         if (!doc) {
@@ -288,9 +291,6 @@ public:
             return;
         }
         auto& sm = doc->getSourceManager();
-
-        // Record the first line
-        test.record(hdl.getLine(0));
 
         SourceLocation prevLoc;
 
@@ -320,6 +320,8 @@ public:
             // Process element transition
             if (prevElement.has_value() && (newLine || newElement)) {
                 if (std::holds_alternative<std::string>(*prevElement)) {
+                    if (svOutput)
+                        test.record("\n// ");
                     test.record(std::get<std::string>(*prevElement) + "\n");
                 }
                 else {
@@ -329,14 +331,22 @@ public:
 
             // Handle new line
             if (offset == 0 || newLine) {
-                test.record("\n");
-                test.record(hdl.getLine(line));
+                if (!svOutput)
+                    test.record("\n");
+                auto sourceLine = hdl.getLine(line);
+                if (svOutput && sourceLine.find_first_not_of(" \t\r\n") != std::string_view::npos)
+                    test.record("  ");
+                test.record(sourceLine);
+                if (svOutput && !sourceLine.ends_with('\n'))
+                    test.record("\n");
                 colNum = 0;
             }
 
             // Record marker if needed
             if (currentElement.has_value()) {
-                if (newElement) {
+                if (newElement || newLine) {
+                    if (svOutput)
+                        test.record("//");
                     test.record(std::string(colNum, ' '));
                 }
                 test.record("^");
@@ -350,8 +360,13 @@ public:
     }
 
 protected:
+    /// Expected and actual annotated document output.
     GoldenTest test;
+    /// Whether annotations are comments in a SystemVerilog golden file.
+    bool svOutput;
+    /// Element or error associated with the preceding source position.
     std::optional<std::variant<ElementT, std::string>> prevElement;
+    /// Word lookups also match the position at a word's end. Skip it for per-character markers.
     const bool perCharacter;
 
     // These methods should be overridden by derived classes
@@ -379,13 +394,16 @@ protected:
     }
 };
 
+/// Annotates source symbols with their definitions and hover text in a golden file.
 class SymbolRefScanner : public DocumentScanner<server::DefinitionInfo> {
 public:
-    explicit SymbolRefScanner(std::vector<lsp::uint> selectedOffsets = {}) :
-        DocumentScanner<server::DefinitionInfo>(true), selectedOffsets(std::move(selectedOffsets)) {
-    }
+    /// Selects tokens to annotate; SV output renders their full hovers as comments.
+    explicit SymbolRefScanner(std::vector<lsp::uint> selectedOffsets = {}, bool svOutput = false) :
+        DocumentScanner<server::DefinitionInfo>(true, svOutput),
+        selectedOffsets(std::move(selectedOffsets)) {}
 
 protected:
+    /// Token offsets to annotate; an empty list selects all symbols.
     std::vector<lsp::uint> selectedOffsets;
 
     std::optional<server::DefinitionInfo> getElementAt(DocumentHandle* hdl,
@@ -416,14 +434,16 @@ protected:
         auto pElem = std::get<server::DefinitionInfo>(*prevElement);
         auto& nameToken = pElem.nameToken();
         bool multilineHover =
-            !selectedOffsets.empty() &&
-            (pElem.targets.size() > 1 || std::ranges::any_of(pElem.targets, [](const auto& target) {
-                 if (std::holds_alternative<server::DefinitionInfo::PortConnectionTarget>(target))
-                     return true;
-                 if (auto* symbol = std::get_if<server::DefinitionInfo::SymbolTarget>(&target))
-                     return symbol->syntaxes.size() > 1;
-                 return false;
-             }));
+            svOutput ||
+            (!selectedOffsets.empty() &&
+             (pElem.targets.size() > 1 ||
+              std::ranges::any_of(pElem.targets, [](const auto& target) {
+                  if (std::holds_alternative<server::DefinitionInfo::PortConnectionTarget>(target))
+                      return true;
+                  if (auto* symbol = std::get_if<server::DefinitionInfo::SymbolTarget>(&target))
+                      return symbol->syntaxes.size() > 1;
+                  return false;
+              })));
         if (tok && nameToken.location() == tok->location() && !multilineHover) {
             auto symbol = pElem.symbol();
             auto kindStr = symbol ? toString(symbol->kind)
@@ -437,7 +457,7 @@ protected:
             test.record(multilineHover ? " Ref ->\n" : " Ref -> ");
             auto maybeHover = hdl->getHoverAt(offset);
             if (!maybeHover) {
-                test.record(" No Hover\n");
+                test.record(svOutput ? "// No Hover\n" : " No Hover\n");
                 return;
             }
             auto hover = rfl::get<lsp::MarkupContent>(maybeHover->contents);
@@ -463,7 +483,7 @@ protected:
                     while (line.ends_with(' '))
                         line.remove_suffix(1);
                     if (!line.empty())
-                        test.record(fmt::format("    | {}\n", line));
+                        test.record(fmt::format("{}{}\n", svOutput ? "// " : "    | ", line));
                     if (end == hoverText.size())
                         break;
                     start = end + 1;

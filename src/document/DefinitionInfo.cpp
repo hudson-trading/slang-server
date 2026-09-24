@@ -17,11 +17,15 @@
 #include "util/SlangExtensions.h"
 #include <algorithm>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <type_traits>
 
+#include "slang/analysis/AnalyzedProcedure.h"
 #include "slang/analysis/ValueDriver.h"
+#include "slang/ast/EvalContext.h"
 #include "slang/ast/Expression.h"
+#include "slang/ast/ValuePath.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/InstanceSymbols.h"
 #include "slang/ast/symbols/ParameterSymbols.h"
@@ -250,6 +254,7 @@ struct DriverGroup {
     const ast::Symbol* containingSymbol;
     std::vector<const analysis::ValueDriver*> drivers;
     SmallVector<DefinitionInfo::SyntaxTarget, 4> displayTargets;
+    SmallVector<analysis::ReadRange, 2> upstreamTargets;
 };
 
 bool isPortDriver(const analysis::ValueDriver& driver) {
@@ -293,7 +298,7 @@ std::string getDriverDescription(const analysis::ValueDriver& driver) {
     return "by procedural assignment";
 }
 
-std::string getDriverGroupHeader(const DriverGroup& group) {
+std::string getDriverGroupHeader(const DriverGroup& group, bool also, bool nested) {
     std::vector<std::string> descriptions;
     const auto instanceDescription = getDriverInstanceDescription(group);
     for (const auto* driver : group.drivers) {
@@ -304,7 +309,8 @@ std::string getDriverGroupHeader(const DriverGroup& group) {
             descriptions.push_back(std::move(description));
     }
 
-    std::string result = "Driven ";
+    std::string result = nested ? (also ? "also driven " : "driven ")
+                                : (also ? "Also driven " : "Driven ");
     for (size_t i = 0; i < descriptions.size(); i++) {
         if (i != 0)
             result += " and ";
@@ -326,7 +332,18 @@ const syntax::SyntaxNode* findSyntaxAt(const syntax::SyntaxNode& root, SourceLoc
     return &root;
 }
 
-const syntax::SyntaxNode* getDriverSourceNode(const analysis::ValueDriver& driver) {
+const syntax::SyntaxNode* getDriverSourceNode(const analysis::ValueDriver& driver,
+                                              const ast::Expression* inputConnection) {
+    if (inputConnection) {
+        if (inputConnection->syntax)
+            return inputConnection->syntax;
+
+        const auto* instanceSyntax =
+            driver.containingSymbol->as<ast::InstanceBodySymbol>().parentInstance->getSyntax();
+        if (instanceSyntax)
+            return findSyntaxAt(*instanceSyntax, inputConnection->sourceRange.start());
+    }
+
     if (!driver.flags.has(analysis::DriverFlags::Initializer) &&
         driver.containingSymbol->kind == ast::SymbolKind::ProceduralBlock) {
         return driver.containingSymbol->getSyntax();
@@ -350,8 +367,9 @@ const syntax::SyntaxNode* getDriverSourceNode(const analysis::ValueDriver& drive
     return containingSyntax;
 }
 
-const syntax::SyntaxNode* getDriverDisplayNode(const analysis::ValueDriver& driver) {
-    const auto* node = getDriverSourceNode(driver);
+const syntax::SyntaxNode* getDriverDisplayNode(const analysis::ValueDriver& driver,
+                                               const ast::Expression* inputConnection) {
+    const auto* node = getDriverSourceNode(driver, inputConnection);
     if (!node)
         return nullptr;
 
@@ -435,88 +453,205 @@ void appendSyntaxTargets(markup::Document& doc,
     }
 }
 
-void renderDrivers(markup::Document& doc, const ast::Symbol& symbol, ShallowAnalysis& analysis,
-                   const SourceManager& sourceManager, bool renderInputPortDriver,
-                   bool followPortDriver,
-                   SmallVector<const syntax::SyntaxNode*, 4>* renderedGroupSyntaxes = nullptr) {
-    if (!ast::ValueSymbol::isKind(symbol.kind) || symbol.kind == ast::SymbolKind::EnumValue)
-        return;
+std::optional<analysis::ReadRange> mapPortRange(analysis::ReadRange source,
+                                                const ast::Type& sourceType,
+                                                const ast::Type& destinationType,
+                                                std::pair<uint64_t, uint64_t> destinationBounds,
+                                                const analysis::ReadRange& target,
+                                                uint64_t portOffset) {
+    const auto [lower, upper] = destinationBounds;
+    if (!(sourceType.isIntegral() && destinationType.isIntegral()) &&
+        !sourceType.isEquivalent(destinationType)) {
+        return source;
+    }
 
-    SmallVector<const syntax::SyntaxNode*, 4> rootRenderedGroupSyntaxes;
-    if (!renderedGroupSyntaxes)
-        renderedGroupSyntaxes = &rootRenderedGroupSyntaxes;
+    const auto first = std::max(lower, target.bitRange.first) - lower + portOffset;
+    const auto last = std::min(upper, target.bitRange.second) - lower + portOffset;
+    const auto width = source.bitRange.second - source.bitRange.first + 1;
+    // Extension bits are either constant zero or copies of the source sign bit.
+    if (first >= width && !sourceType.isSigned())
+        return std::nullopt;
+    source.bitRange = {source.bitRange.first + std::min(first, width - 1),
+                       source.bitRange.first + std::min(last, width - 1)};
+    return source;
+}
 
+analysis::ReadRange fullRange(const ast::ValueSymbol& symbol) {
+    const auto width = symbol.getType().getSelectableWidth();
+    return {&symbol, {0, width > 0 ? width - 1 : 0}};
+}
+
+struct DriverGroupKey {
+    const ast::Symbol* containingSymbol;
+    const ast::ValueSymbol* drivenSymbol;
+    std::pair<uint64_t, uint64_t> bitRange;
+
+    bool operator==(const DriverGroupKey&) const = default;
+};
+
+void renderDrivers(std::vector<markup::Paragraph>& output, const analysis::ReadRange& target,
+                   ShallowAnalysis& analysis, const SourceManager& sourceManager,
+                   bool renderInputPortDriver, SmallVector<DriverGroupKey, 4>& renderedGroups,
+                   SmallVector<DriverGroupKey, 4>* allRenderedGroups = nullptr,
+                   bool nested = false) {
     std::vector<DriverGroup> groups;
-    SmallVector<const ast::Symbol*, 2> connectedPortSymbols;
-    for (const auto* driver : analysis.getDrivers(symbol.as<ast::ValueSymbol>())) {
+    for (const auto* driver : analysis.getDrivers(*target.symbol)) {
         if (!driver || (driver->isInputPort() && !renderInputPortDriver))
             continue;
 
-        const ast::Symbol* containingSymbol = driver->containingSymbol;
-        const auto* containingSyntax = containingSymbol->getSyntax();
-        auto groupIt = std::ranges::find_if(groups, [&](const auto& group) {
-            return group.containingSymbol == containingSymbol ||
-                   (containingSyntax && group.containingSymbol->getSyntax() == containingSyntax);
-        });
-        if (groupIt == groups.end()) {
-            groups.push_back({.containingSymbol = containingSymbol});
-            groupIt = std::prev(groups.end());
-        }
-
-        auto& group = *groupIt;
-        group.drivers.push_back(driver);
-        if (const auto* node = getDriverDisplayNode(*driver)) {
-            auto target = DefinitionInfo::SyntaxTarget::fromNode(node, node->getFirstToken(),
-                                                                 sourceManager);
-            if (std::ranges::find(group.displayTargets, target) == group.displayTargets.end())
-                group.displayTargets.push_back(std::move(target));
-        }
-
-        if (!followPortDriver || !driver->flags.has(analysis::DriverFlags::OutputPort))
+        const auto [lower, upper] = driver->getBounds();
+        if (lower > target.bitRange.second || upper < target.bitRange.first)
             continue;
 
+        auto recordDriver = [&](const ast::Expression* inputConnection) -> DriverGroup& {
+            const ast::Symbol* containingSymbol = driver->containingSymbol;
+            const auto* containingSyntax = containingSymbol->getSyntax();
+            auto it = std::ranges::find_if(groups, [&](const auto& group) {
+                return group.containingSymbol == containingSymbol ||
+                       (containingSyntax &&
+                        group.containingSymbol->getSyntax() == containingSyntax);
+            });
+            if (it == groups.end()) {
+                groups.push_back({.containingSymbol = containingSymbol});
+                it = std::prev(groups.end());
+            }
+            it->drivers.push_back(driver);
+            if (const auto* node = getDriverDisplayNode(*driver, inputConnection)) {
+                auto display = DefinitionInfo::SyntaxTarget::fromNode(node, node->getFirstToken(),
+                                                                      sourceManager);
+                if (std::ranges::find(it->displayTargets, display) == it->displayTargets.end())
+                    it->displayTargets.push_back(std::move(display));
+            }
+            return *it;
+        };
+
+        auto tracePort = [&](DriverGroup& group, analysis::ReadRange source,
+                             const ast::Type& sourceType, const ast::Type& destinationType,
+                             bool isStatic, uint64_t portOffset = 0) {
+            // Dynamic selects may read any bit within their longest static prefix.
+            auto upstream = isStatic ? mapPortRange(source, sourceType, destinationType,
+                                                    driver->getBounds(), target, portOffset)
+                                     : source;
+            if (upstream && !std::ranges::any_of(group.upstreamTargets, [&](const auto& existing) {
+                    return existing.symbol == upstream->symbol &&
+                           existing.bitRange == upstream->bitRange;
+                }))
+                group.upstreamTargets.push_back(*upstream);
+        };
+
+        if (driver->isInputPort()) {
+            const auto& value = driver->getSymbol();
+            auto* body = driver->containingSymbol->as_if<ast::InstanceBodySymbol>();
+            if (!body || !body->parentInstance)
+                continue;
+            ast::EvalContext evalContext(*body);
+            for (auto* ref = value.getFirstPortBackref(); ref; ref = ref->getNextBackreference()) {
+                const auto& port = *ref->port;
+                if (port.direction != ast::ArgumentDirection::In || port.getParentScope() != body)
+                    continue;
+                auto* connection = body->parentInstance->getPortConnection(port);
+                auto* expr = connection ? connection->getExpression() : nullptr;
+                if (!expr)
+                    continue;
+
+                auto addInput = [&](uint64_t offset, bool layoutMatches) {
+                    auto& group = recordDriver(expr);
+                    const ast::ValuePath external(*expr, evalContext);
+                    if (external.lsp)
+                        tracePort(group, {external.rootSymbol(), external.lspBounds},
+                                  *external.fullExpr->type, *expr->type,
+                                  layoutMatches && external.isFullyStatic(), offset);
+                };
+                if (const auto* internal = port.getInternalExpr()) {
+                    // A packed input lvalue can concatenate several paths into the same port.
+                    // The leftmost operand occupies its most significant bits.
+                    uint64_t end = internal->type->getSelectableWidth();
+                    ast::ValuePath::visitPaths(
+                        *internal, evalContext,
+                        [&](const ast::ValuePath& path) {
+                            const auto width = path.fullExpr->type->getSelectableWidth();
+                            if (width > end)
+                                return;
+                            end -= width;
+                            if (path.lsp && path.rootSymbol() == &value &&
+                                path.lspBounds == driver->getBounds())
+                                addInput(end, path.isFullyStatic() && width == upper - lower + 1);
+                        },
+                        /*skipSelectors=*/true);
+                }
+                else if (port.internalSymbol == &value &&
+                         driver->path.fullExpr == driver->path.rootExpr) {
+                    addInput(0, upper - lower + 1 == expr->type->getSelectableWidth());
+                }
+            }
+            continue;
+        }
+
+        auto& group = recordDriver(nullptr);
+        if (!driver->flags.has(analysis::DriverFlags::OutputPort))
+            continue;
         auto* instance = driver->containingSymbol->as_if<ast::InstanceSymbol>();
         if (!instance)
             continue;
 
+        ast::EvalContext evalContext(*instance);
         for (auto* connection : instance->getPortConnections()) {
+            const auto* port = connection->port.as_if<ast::PortSymbol>();
             auto* expression = connection->getExpression();
-            if (!expression)
+            if (!port || port->direction != ast::ArgumentDirection::Out || !expression)
                 continue;
             if (auto* assignment = expression->as_if<ast::AssignmentExpression>())
                 expression = &assignment->left();
             if (expression->sourceRange != driver->getSourceRange())
                 continue;
 
-            auto addInternalSymbol = [&](const ast::PortSymbol& port) {
-                if (port.internalSymbol &&
-                    std::ranges::find(connectedPortSymbols, port.internalSymbol) ==
-                        connectedPortSymbols.end()) {
-                    connectedPortSymbols.push_back(port.internalSymbol);
-                }
-            };
-            if (auto* port = connection->port.as_if<ast::PortSymbol>()) {
-                addInternalSymbol(*port);
+            // Slang expands multi-ports into connections with the same source location.
+            // Each connection's value path identifies the slice driven by its member.
+            const ast::ValuePath external(*expression, evalContext);
+            if (!external.lsp || external.rootSymbol() != &driver->getSymbol() ||
+                external.lspBounds != driver->getBounds())
+                continue;
+
+            const bool staticLayout = external.isFullyStatic() &&
+                                      upper - lower + 1 == expression->type->getSelectableWidth();
+            if (const auto* internalExpr = port->getInternalExpr()) {
+                const ast::ValuePath internal(*internalExpr, evalContext);
+                if (internal.lsp)
+                    tracePort(group, {internal.rootSymbol(), internal.lspBounds}, port->getType(),
+                              *expression->type, internal.isFullyStatic() && staticLayout);
             }
-            else if (auto* multiPort = connection->port.as_if<ast::MultiPortSymbol>()) {
-                for (auto* port : multiPort->ports)
-                    addInternalSymbol(*port);
+            else if (auto* symbol = port->internalSymbol) {
+                tracePort(group, fullRange(symbol->as<ast::ValueSymbol>()), port->getType(),
+                          *expression->type, staticLayout);
             }
         }
     }
 
+    bool also = false;
     for (const auto& group : groups) {
-        const auto* containingSyntax = group.containingSymbol->getSyntax();
-        if (containingSyntax) {
-            if (std::ranges::find(*renderedGroupSyntaxes, containingSyntax) !=
-                renderedGroupSyntaxes->end()) {
-                continue;
-            }
-            renderedGroupSyntaxes->push_back(containingSyntax);
+        // Source syntax can be shared by distinct instances and by several ports in one body.
+        const DriverGroupKey key{group.containingSymbol, target.symbol,
+                                 group.containingSymbol->kind == ast::SymbolKind::ProceduralBlock
+                                     ? fullRange(*target.symbol).bitRange
+                                     : target.bitRange};
+        if (std::ranges::any_of(renderedGroups, [&](const auto& rendered) {
+                return key.containingSymbol == rendered.containingSymbol &&
+                       key.drivenSymbol == rendered.drivenSymbol &&
+                       rendered.bitRange.first <= key.bitRange.first &&
+                       rendered.bitRange.second >= key.bitRange.second;
+            }))
+            continue;
+        renderedGroups.push_back(key);
+        if (allRenderedGroups &&
+            std::ranges::find(*allRenderedGroups, key) == allRenderedGroups->end()) {
+            allRenderedGroups->push_back(key);
         }
 
         markup::Paragraph paragraph;
-        paragraph.appendText(getDriverGroupHeader(group));
+        paragraph.appendText(getDriverGroupHeader(group, also, nested));
+        also = true;
+        if (nested)
+            paragraph.appendText(" for ").appendCode(target.symbol->getHierarchicalPath());
 
         auto location = group.containingSymbol->location;
         if (!group.displayTargets.empty()) {
@@ -526,21 +661,27 @@ void renderDrivers(markup::Document& doc, const ast::Symbol& symbol, ShallowAnal
                            : target.macroUsageRange.start();
         }
         appendSourceLink(paragraph, location, sourceManager);
-        if (group.displayTargets.empty()) {
-            doc.addParagraph(std::move(paragraph));
-            continue;
-        }
-
         for (const auto& target : group.displayTargets) {
-            target.renderCode(paragraph, sourceManager, true);
-            doc.addParagraph(std::move(paragraph));
-            paragraph = {};
+            markup::Paragraph code;
+            target.renderCode(code, sourceManager, true);
+            paragraph.appendText("\n\n").append(std::move(code));
         }
-    }
 
-    for (const auto* connectedSymbol : connectedPortSymbols)
-        renderDrivers(doc, *connectedSymbol, analysis, sourceManager, false, false,
-                      renderedGroupSyntaxes);
+        // Separate top-level driver branches each show their trace. Within one branch, shared
+        // upstream blocks only need to be rendered once across all port slices.
+        SmallVector<DriverGroupKey, 4> branchGroups;
+        if (!nested)
+            branchGroups = renderedGroups;
+        auto& childGroups = nested ? renderedGroups : branchGroups;
+        std::vector<markup::Paragraph> children;
+        for (const auto& upstream : group.upstreamTargets) {
+            renderDrivers(children, upstream, analysis, sourceManager, true, childGroups,
+                          allRenderedGroups, true);
+        }
+        for (auto& child : children)
+            paragraph.appendText("\n\n").append(std::move(child));
+        output.push_back(std::move(paragraph));
+    }
 }
 
 void renderSymbolValue(markup::Paragraph& infoPg, const ast::Symbol& symbol,
@@ -669,7 +810,7 @@ struct RenderedSymbolHover {
 RenderedSymbolHover renderSymbolHover(const DefinitionInfo::SymbolTarget& target,
                                       std::string_view label, const SourceManager& sm,
                                       const Config::HoverConfig& hovers,
-                                      bool followPortDriver = true) {
+                                      SmallVector<DriverGroupKey, 4>* renderedGroups = nullptr) {
     RenderedSymbolHover result;
     if (!label.empty())
         result.header.appendBold(label);
@@ -702,18 +843,19 @@ RenderedSymbolHover renderSymbolHover(const DefinitionInfo::SymbolTarget& target
     }
     renderSymbolValue(result.value, *target.symbol, sm);
     renderSymbolSyntaxes(result.syntaxes, target, sm, hovers);
-    renderDrivers(result.drivers, getDriverSymbol(target), *target.analysis, sm,
-                  target.renderInputPortDriver, followPortDriver);
+    const auto& symbol = getDriverSymbol(target);
+    if (ast::ValueSymbol::isKind(symbol.kind) && symbol.kind != ast::SymbolKind::EnumValue) {
+        SmallVector<DriverGroupKey, 4> localRenderedGroups;
+        if (renderedGroups)
+            localRenderedGroups = *renderedGroups;
+        std::vector<markup::Paragraph> drivers;
+        const auto& value = symbol.as<ast::ValueSymbol>();
+        renderDrivers(drivers, fullRange(value), *target.analysis, sm, target.renderInputPortDriver,
+                      localRenderedGroups, renderedGroups);
+        for (auto& driver : drivers)
+            result.drivers.addParagraph(std::move(driver));
+    }
     return result;
-}
-
-void deduplicatePortHoverParts(const RenderedSymbolHover& outer, RenderedSymbolHover& inner) {
-    if (inner.type == outer.type)
-        inner.type = {};
-    if (inner.value == outer.value)
-        inner.value = {};
-    if (inner.drivers == outer.drivers)
-        inner.drivers = {};
 }
 
 std::optional<lsp::MarkupContent> renderElaboratedParameterSummary(
@@ -945,9 +1087,13 @@ markup::Document DefinitionInfo::SymbolTarget::getHover(const SourceManager& sm,
 
 markup::Document DefinitionInfo::PortConnectionTarget::getHover(
     const SourceManager& sm, BufferID /*docBuffer*/, const Config::HoverConfig& hovers) const {
-    auto outerHover = renderSymbolHover(outer, "Outer", sm, hovers, false);
-    auto innerHover = renderSymbolHover(inner, "Inner", sm, hovers);
-    deduplicatePortHoverParts(outerHover, innerHover);
+    SmallVector<DriverGroupKey, 4> renderedGroups;
+    auto outerHover = renderSymbolHover(outer, "Outer", sm, hovers, &renderedGroups);
+    auto innerHover = renderSymbolHover(inner, "Inner", sm, hovers, &renderedGroups);
+    if (innerHover.type == outerHover.type)
+        innerHover.type = {};
+    if (innerHover.value == outerHover.value)
+        innerHover.value = {};
 
     markup::Document result;
     outerHover.appendTo(result);

@@ -70,8 +70,11 @@ public:
     bool hasActiveDesign() const { return m_activeDesign.has_value(); }
 
     /// Return the full-design symbol corresponding to a shallow symbol, if available.
-    const slang::ast::Symbol* getDesignSymbol(const slang::ast::Symbol& shallowSymbol) const {
-        return m_activeDesign ? m_activeDesign->getDesignSymbol(shallowSymbol) : nullptr;
+    const slang::ast::Symbol* getDesignSymbol(
+        const slang::ast::Symbol& shallowSymbol,
+        const slang::syntax::SyntaxNode* enclosingDefinition = nullptr) const {
+        return m_activeDesign ? m_activeDesign->getDesignSymbol(shallowSymbol, enclosingDefinition)
+                              : nullptr;
     }
 
     /// Return the selected full-design connection for an interface port, if available.
