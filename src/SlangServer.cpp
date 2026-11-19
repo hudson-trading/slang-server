@@ -643,7 +643,7 @@ std::vector<std::string> SlangServer::getInstances(const lsp::TextDocumentPositi
 std::vector<lsp::Location> SlangServer::getDriversAt(
     const lsp::TextDocumentPositionParams& params) {
     auto info = m_driver->getDefinitionInfoAt(params.textDocument.uri, params.position);
-    return info ? info->getDriverLocations() : std::vector<lsp::Location>{};
+    return info ? info->getDriverLocations(params) : std::vector<lsp::Location>{};
 }
 
 std::vector<std::string> SlangServer::getModulesInFile(const std::string path) {

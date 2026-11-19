@@ -1279,14 +1279,25 @@ std::vector<lsp::Location> DefinitionInfo::getDefinitionLspLocs() const {
     return result;
 }
 
-std::vector<lsp::Location> DefinitionInfo::getDriverLocations() const {
+std::vector<lsp::Location> DefinitionInfo::getDriverLocations(
+    const lsp::TextDocumentPositionParams& request) const {
     const auto& sm = sourceManager.get();
     std::vector<lsp::Location> result;
     for (const auto& target : targets) {
-        if (auto* symbol = std::get_if<SymbolTarget>(&target))
+        if (auto* symbol = std::get_if<SymbolTarget>(&target)) {
             appendUniqueLocations(result, symbol->getDrivers(sm));
-        else if (auto* port = std::get_if<PortConnectionTarget>(&target))
-            appendUniqueLocations(result, port->getDrivers(sm));
+        }
+        else if (auto* port = std::get_if<PortConnectionTarget>(&target)) {
+            // An implicit connection is itself the port driver of one side, which is where the
+            // request came from
+            auto locations = port->getDrivers(sm);
+            std::erase_if(locations, [&](const lsp::Location& location) {
+                return location.uri == request.textDocument.uri &&
+                       location.range.start <= request.position &&
+                       request.position <= location.range.end;
+            });
+            appendUniqueLocations(result, std::move(locations));
+        }
     }
     return result;
 }

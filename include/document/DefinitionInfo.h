@@ -117,6 +117,7 @@ struct DefinitionInfo {
 
         std::vector<lsp::LocationLink> getDefinition(const slang::SourceManager& sm) const;
 
+        /// Driver locations of the outer value, plus those inside the instance.
         std::vector<lsp::Location> getDrivers(const slang::SourceManager& sm) const;
     };
 
@@ -257,8 +258,10 @@ struct DefinitionInfo {
     /// Resolve and deduplicate legacy goto-definition locations.
     std::vector<lsp::Location> getDefinitionLspLocs() const;
 
-    /// Resolve and deduplicate the driver locations of every value target.
-    std::vector<lsp::Location> getDriverLocations() const;
+    /// Resolve and deduplicate the driver locations of every value target. A port connection at
+    /// the `request` position is not reported as its own driver.
+    std::vector<lsp::Location> getDriverLocations(
+        const lsp::TextDocumentPositionParams& request) const;
 };
 
 } // namespace server

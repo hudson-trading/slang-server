@@ -856,6 +856,35 @@ endmodule
     CHECK(drivers[1].range.start == doc.before("data = 1'b1").getPosition());
 }
 
+TEST_CASE("GotoDrivers_ImplicitPortConnection") {
+    ServerHarness server;
+
+    auto doc = server.openFile("test.sv", R"(
+module in_leaf(input logic data);
+endmodule
+
+module out_leaf(output logic result);
+    always_comb result = 1'b0;
+endmodule
+
+module top;
+    logic data, result;
+    assign data = 1'b1;
+    in_leaf i(.data);
+    out_leaf o(.result);
+endmodule
+)");
+
+    // The connection under the cursor is not its own driver
+    auto drivers = doc.after("i(.da").getDrivers();
+    REQUIRE(drivers.size() == 1);
+    CHECK(drivers[0].range.start == doc.before("data = 1'b1").getPosition());
+
+    drivers = doc.after("o(.res").getDrivers();
+    REQUIRE(drivers.size() == 1);
+    CHECK(drivers[0].range.start == doc.before("result = 1'b0").getPosition());
+}
+
 TEST_CASE("GotoDrivers_InputPortJumpsToParentConnection") {
     ServerHarness server;
 
