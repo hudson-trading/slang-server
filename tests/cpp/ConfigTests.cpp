@@ -6,6 +6,7 @@
 #include "utils/ServerHarness.h"
 #include "utils/Utils.h"
 #include <catch2/generators/catch_generators.hpp>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -2053,3 +2054,141 @@ TEST_CASE("Auto-configure preserves the most recently selected compilation") {
     CHECK(server.getActiveInstance(selected));
     CHECK_FALSE(server.getActiveInstance(selected == "top" ? "source" : "top"));
 }
+
+#ifndef _WIN32
+TEST_CASE("Processes are stopped by timeouts, cancellation, and output limits") {
+    const auto start = std::chrono::steady_clock::now();
+    const std::vector<std::string> sleeper{"sh", "-c", "sleep 60 & sleep 60"};
+    auto timedOut = server::runProcess(sleeper, {}, {.timeout = std::chrono::milliseconds(100)});
+    REQUIRE(timedOut);
+    CHECK(timedOut->stopped == server::ProcessStop::Timeout);
+
+    int polls = 0;
+    auto cancelled = server::runProcess(sleeper, {}, {.cancelled = [&] { return ++polls > 3; }});
+    REQUIRE(cancelled);
+    CHECK(cancelled->stopped == server::ProcessStop::Cancelled);
+
+    const std::vector<std::string> flood{"yes"};
+    auto flooded = server::runProcess(flood, {}, {.maxOutput = 1000});
+    REQUIRE(flooded);
+    CHECK(flooded->stopped == server::ProcessStop::OutputLimit);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+
+    const std::vector<std::string> failing{"sh", "-c", "echo out; echo bad >&2; exit 3"};
+    auto failed = server::runProcess(failing);
+    REQUIRE(failed);
+    CHECK(failed->exitCode == 3);
+    CHECK(failed->output == "out\n");
+    CHECK(failed->error == "bad\n");
+    CHECK(failed->stopped == server::ProcessStop::None);
+}
+
+TEST_CASE("Configured formatters format documents in their directories") {
+    ConfigWorkspace workspace;
+    auto writeConfig = [&](std::vector<Config::Formatter> formatters) {
+        rfl::Generic::Object config;
+        config["formatters"] = rfl::to_generic(formatters);
+        workspace.write(".slang/server.json", rfl::json::write(rfl::Generic(config)));
+    };
+    writeConfig({
+        {.command = "sh -c 'cat >/dev/null; echo {file}'",
+         .dirs = std::vector<std::string>{"named"}},
+        {.command = "sh -c \"echo oops >&2; exit 1\"", .dirs = std::vector<std::string>{"broken"}},
+        {.command = "sleep 60", .dirs = std::vector<std::string>{"slow/"}, .timeout = 100},
+        {.command = "tr a-z A-Z",
+         .dirs = std::vector<std::string>{"src"},
+         .excludeDirs = std::vector<std::string>{"src/generated"}},
+    });
+
+    lsp::ClientCapabilities capabilities;
+    capabilities.textDocument = lsp::TextDocumentClientCapabilities{
+        .formatting = lsp::DocumentFormattingClientCapabilities{.dynamicRegistration = true}};
+    ServerHarness server(lsp::InitializeParams{
+        .capabilities = capabilities,
+        .workspaceFolders = {{lsp::WorkspaceFolder{URI::fromFile(workspace.root), "config"}}}});
+    CHECK(server.client.registeredMethods.contains("textDocument/formatting"));
+
+    const std::string text = "module m;\nendmodule\n";
+    auto format = [&](const std::string& file) {
+        auto doc = server.openFile(file, text);
+        return server.getDocFormatting(
+            lsp::DocumentFormattingParams{.textDocument = {.uri = doc.m_uri}});
+    };
+
+    auto edits = format("src/a.sv");
+    REQUIRE(edits);
+    REQUIRE(edits->size() == 1);
+    CHECK(edits->front().newText == "MODULE M;\nENDMODULE\n");
+    CHECK(edits->front().range.start == lsp::Position{0, 0});
+    CHECK(edits->front().range.end == lsp::Position{2, 0});
+
+    CHECK_FALSE(format("src/generated/b.sv"));
+    CHECK_FALSE(format("other/c.sv"));
+
+    auto named = format("named/d.sv");
+    REQUIRE(named);
+    CHECK(named->front().newText == (workspace.root / "named/d.sv").string() + "\n");
+
+    CHECK_THROWS_WITH(format("broken/e.sv"), "Formatting failed:\noops\n");
+    CHECK_THROWS_WITH(format("slow/f.sv"), "Formatting timed out after 100ms");
+
+    writeConfig({});
+    server.onWorkspaceDidChangeWatchedFiles(
+        {.changes = {{URI::fromFile(workspace.root / ".slang/server.json"),
+                      lsp::FileChangeType::Changed}}});
+    CHECK_FALSE(server.client.registeredMethods.contains("textDocument/formatting"));
+    CHECK_FALSE(format("src/a.sv"));
+}
+
+TEST_CASE("Formatting checks the nearest slang-format scope before running the command") {
+    ConfigWorkspace workspace;
+    workspace.write("format tools/slang-format", "#!/bin/sh\ntee \"$1.ran\"\n");
+    fs::permissions(workspace.root / "format tools/slang-format", fs::perms::owner_exec,
+                    fs::perm_options::add);
+    ConfigEnvironment toolsDir;
+    toolsDir.set((workspace.root / "format tools").string().c_str());
+    workspace.write(".slang/server.json", R"({"formatters":[
+        {"command":"tee {file}.ran", "dirs":["unscoped"]},
+        {"command":"tee {file}.ran", "useSlangFormatScope":true, "dirs":["wrapper"]},
+        {"command":"'$SLANG_SERVER_CONFIG_TEST_PATH/slang-format' {file}", "useSlangFormatScope":false, "dirs":["forced"]},
+        {"command":"'$SLANG_SERVER_CONFIG_TEST_PATH/slang-format' {file} --config other.json", "dirs":["explicit"]},
+        {"command":"'$SLANG_SERVER_CONFIG_TEST_PATH/slang-format' {file} --config-json={}", "dirs":["inline"]},
+        {"command":"'$SLANG_SERVER_CONFIG_TEST_PATH/slang-format' {file}"}
+    ]})");
+    auto server = workspace.server();
+    auto formatterRan = [&](const std::string& file, std::string text = "module m; endmodule") {
+        fs::create_directories((workspace.root / file).parent_path());
+        auto doc = server.openFile(file, text);
+        auto edits = server.getDocFormatting(
+            lsp::DocumentFormattingParams{.textDocument = {.uri = doc.m_uri}});
+        REQUIRE(edits);
+        CHECK(edits->empty());
+        return fs::exists(workspace.root / (file + ".ran"));
+    };
+
+    CHECK(formatterRan("loose.sv"));
+    workspace.write(".slang/format.json", R"({"columnLimit":80,
+        "projectPaths":["rtl/", "top.sv"], "excludeDirectoryNames":["gen"]})");
+    CHECK(formatterRan("rtl/sub/generated/a.sv"));
+    CHECK(formatterRan("top.sv"));
+    CHECK(formatterRan("unscoped/a.sv"));
+    CHECK_FALSE(formatterRan("wrapper/a.sv"));
+    CHECK(formatterRan("forced/a.sv"));
+    CHECK(formatterRan("explicit/a.sv"));
+    CHECK(formatterRan("inline/a.sv"));
+    CHECK_FALSE(formatterRan("rtl/sub/gen/a.sv", ""));
+    CHECK_FALSE(formatterRan("rtl2/a.sv"));
+    CHECK_FALSE(formatterRan("sub/top.sv"));
+
+    workspace.write("sub/.slang/format.json", R"({"projectPaths":[]})");
+    CHECK(formatterRan("sub/top.sv"));
+    workspace.write("sub/.slang/format.json", R"({"excludeDirectoryNames":["gen"]})");
+    CHECK_FALSE(formatterRan("sub/gen/top.sv"));
+
+    workspace.write(".slang/server.json", R"({"formatters":[{"command":"tee {file}.ran"}]})");
+    server.onWorkspaceDidChangeWatchedFiles(
+        {.changes = {{URI::fromFile(workspace.root / ".slang/server.json"),
+                      lsp::FileChangeType::Changed}}});
+    CHECK(formatterRan("rtl2/a.sv"));
+}
+#endif

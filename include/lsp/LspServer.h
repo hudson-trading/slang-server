@@ -618,7 +618,8 @@ protected:
             "textDocument/hover");
     };
     /// A request to format a whole document.
-    virtual std::optional<std::vector<TextEdit>> getDocFormatting(const DocumentFormattingParams&) {
+    virtual std::optional<std::vector<TextEdit>> getDocFormatting(const DocumentFormattingParams&,
+                                                                  RequestContext = {}) {
         return std::optional<std::vector<TextEdit>>{};
     }
 

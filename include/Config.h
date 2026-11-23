@@ -171,6 +171,37 @@ struct Config {
                      std::vector<Build>>
         builds;
 
+    struct Formatter {
+        rfl::Description<"Formatter command, run without a shell. The document is written to "
+                         "stdin and the formatted text is read from stdout. `{file}` is replaced "
+                         "with the document path. Supports $VAR, ${VAR}, and $(VAR) environment "
+                         "variables.",
+                         std::string>
+            command;
+        rfl::Description<"Directories to format, relative to the workspace root. Formats the "
+                         "whole workspace if omitted.",
+                         std::optional<std::vector<std::string>>>
+            dirs;
+        rfl::Description<"Directories to leave unformatted, relative to the workspace root. "
+                         "Takes precedence over dirs.",
+                         std::optional<std::vector<std::string>>>
+            excludeDirs;
+        rfl::Description<"Check projectPaths and excludeDirectoryNames in the nearest "
+                         ".slang/format.json before running this formatter. Defaults to true "
+                         "for slang-format commands using automatic config discovery.",
+                         std::optional<bool>>
+            useSlangFormatScope;
+        rfl::Description<"Milliseconds to wait for the formatter before stopping it. Set to 0 "
+                         "to disable the limit.",
+                         uint64_t>
+            timeout = 2000;
+    };
+
+    rfl::Description<"External formatters used for document formatting. A document uses the "
+                     "first entry whose directories contain it.",
+                     std::vector<Formatter>>
+        formatters = {};
+
     struct FlagSource {
         std::string filePath;
         std::string flags;

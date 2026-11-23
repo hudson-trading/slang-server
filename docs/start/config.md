@@ -251,6 +251,24 @@ All configuration options are optional and have sensible defaults. In VSCode, th
 
 ---
 
+### `formatters`
+
+:   **Type:** `Formatter[]`
+
+    External formatters used for document formatting. See [Formatting](../features/formatting.md).
+
+    ```typescript
+    interface Formatter {
+      command: string         // run without a shell; {file} is the document path
+      dirs?: string[]         // directories to format; whole workspace if omitted
+      excludeDirs?: string[]  // directories to leave unformatted
+      useSlangFormatScope?: boolean  // defaults on for slang-format with automatic config discovery
+      timeout?: number        // milliseconds, default: 2000, 0 disables
+    }
+    ```
+
+---
+
 ### `hovers`
 
 :   **Type:** `HoverConfig`

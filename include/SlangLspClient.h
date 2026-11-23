@@ -59,6 +59,9 @@ public:
         /// [`textDocument.definition.linkSupport`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#definitionClientCapabilities)
         bool definitionLinksSupported = false;
 
+        /// Whether the client lets the server register document formatting after startup.
+        bool formattingDynamicRegistration = false;
+
         /// [`textDocument.completion.completionItem.resolveSupport`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#completionClientCapabilities)
         bool completionEditResolveSupported = false;
 
@@ -71,6 +74,9 @@ public:
 
         explicit Capabilities(const lsp::ClientCapabilities& capabilities) {
             const auto& textDocument = capabilities.textDocument;
+            formattingDynamicRegistration = textDocument && textDocument->formatting &&
+                                            textDocument->formatting->dynamicRegistration.value_or(
+                                                false);
             definitionLinksSupported = textDocument && textDocument->definition &&
                                        textDocument->definition->linkSupport.value_or(false);
 
@@ -117,6 +123,12 @@ public:
 
     std::monostate getClientRegisterCapability(const lsp::RegistrationParams& params) override {
         lsp::sendRequest("client/registerCapability",
+                         rfl::to_generic<rfl::UnderlyingEnums>(params));
+        return std::monostate{};
+    }
+
+    std::monostate getClientUnregisterCapability(const lsp::UnregistrationParams& params) override {
+        lsp::sendRequest("client/unregisterCapability",
                          rfl::to_generic<rfl::UnderlyingEnums>(params));
         return std::monostate{};
     }

@@ -140,6 +140,14 @@
             "$ref": "#/$defs/Config__Build"
           },
           "default": []
+        },
+        "formatters": {
+          "type": "array",
+          "description": "External formatters used for document formatting. A document uses the first entry whose directories contain it.",
+          "items": {
+            "$ref": "#/$defs/Config__Formatter"
+          },
+          "default": []
         }
       },
       "required": []
@@ -165,6 +173,59 @@
         "command": {
           "type": "string",
           "description": "Optional command that produces .f content on stdout when passed the selected file"
+        }
+      },
+      "required": []
+    },
+    "Config__Formatter": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Formatter command, run without a shell. The document is written to stdin and the formatted text is read from stdout. `{file}` is replaced with the document path. Supports $VAR, ${VAR}, and $(VAR) environment variables."
+        },
+        "dirs": {
+          "description": "Directories to format, relative to the workspace root. Formats the whole workspace if omitted.",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "excludeDirs": {
+          "description": "Directories to leave unformatted, relative to the workspace root. Takes precedence over dirs.",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "useSlangFormatScope": {
+          "description": "Check projectPaths and excludeDirectoryNames in the nearest .slang/format.json before running this formatter. Defaults to true for slang-format commands using automatic config discovery.",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Milliseconds to wait for the formatter before stopping it. Set to 0 to disable the limit."
         }
       },
       "required": []

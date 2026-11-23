@@ -18,6 +18,7 @@
 #include "lsp/URI.h"
 #include "util/Converters.h"
 #include "util/Logging.h"
+#include "util/Process.h"
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -43,6 +44,7 @@
 #include "slang/text/SourceManager.h"
 #include "slang/util/OS.h"
 #include "slang/util/ScopeGuard.h"
+#include "slang/util/String.h"
 #include "slang/util/TimeTrace.h"
 #include "slang/util/VersionInfo.h"
 
@@ -80,6 +82,7 @@ lsp::InitializeResult SlangServer::getInitialize(const lsp::InitializeParams& pa
     registerDocInlayHint();
     registerDocReferences();
     registerDocRename();
+    registerDocFormatting();
     registerDocCodeAction();
 
     // Cone tracing (drivers/loads)
@@ -291,6 +294,8 @@ lsp::InitializeResult SlangServer::getInitialize(const lsp::InitializeParams& pa
                         .workDoneProgress = false,
                     },
                 .workspaceSymbolProvider = true,
+                .documentFormattingProvider =
+                    !m_client.capabilities.formattingDynamicRegistration && !m_formatters.empty(),
                 .renameProvider = true,
                 .executeCommandProvider =
                     lsp::ExecuteCommandOptions{
@@ -329,6 +334,28 @@ void SlangServer::onInitialized(const lsp::InitializedParams&) {
                 .registerOptions = rfl::to_generic<rfl::UnderlyingEnums>(options),
             }}});
     }
+
+    if (m_client.capabilities.formattingDynamicRegistration) {
+        m_formattingRegistered = false;
+        updateFormattingRegistration();
+    }
+}
+
+void SlangServer::updateFormattingRegistration() {
+    const bool wanted = !m_formatters.empty();
+    if (!m_formattingRegistered || *m_formattingRegistered == wanted)
+        return;
+    const std::string id = "slang-server-formatting";
+    const std::string method = "textDocument/formatting";
+    if (wanted) {
+        m_client.getClientRegisterCapability(
+            lsp::RegistrationParams{.registrations{lsp::Registration{.id = id, .method = method}}});
+    }
+    else {
+        m_client.getClientUnregisterCapability(lsp::UnregistrationParams{
+            .unregisterations{lsp::Unregistration{.id = id, .method = method}}});
+    }
+    m_formattingRegistered = wanted;
 }
 
 void SlangServer::setExplore() {
@@ -762,6 +789,39 @@ std::vector<std::string> SlangServer::getLoads(const std::string& path) {
     return m_driver->comp->getLoadCone(path).getPaths();
 }
 
+static rfl::Result<std::vector<std::string>> parseFormatterCommand(
+    const std::string& rawCommand, const std::map<std::string, std::string>& env) {
+    auto command = Config::expandPathVariables(rawCommand, env);
+    if (!command) {
+        return rfl::error(
+            fmt::format("Invalid formatter command '{}': {}", rawCommand, command.error().what()));
+    }
+    // Split on whitespace, keeping quoted sections together.
+    std::vector<std::string> arguments;
+    bool inArgument = false;
+    char quote = 0;
+    for (char ch : *command) {
+        if (quote ? ch == quote : (ch == '"' || ch == '\'')) {
+            quote = quote ? 0 : ch;
+            if (!inArgument)
+                arguments.emplace_back();
+            inArgument = true;
+        }
+        else if (!quote && std::isspace(static_cast<unsigned char>(ch))) {
+            inArgument = false;
+        }
+        else {
+            if (!inArgument)
+                arguments.emplace_back();
+            inArgument = true;
+            arguments.back() += ch;
+        }
+    }
+    if (arguments.empty())
+        return rfl::error("Formatter command is empty");
+    return arguments;
+}
+
 bool SlangServer::loadConfig(const Config& config, bool forceIndexing, bool requireValidConfig) {
     bool validPaths = true;
     auto validatePaths = [&](const std::vector<std::string>& paths, std::string_view field) {
@@ -838,6 +898,23 @@ bool SlangServer::loadConfig(const Config& config, bool forceIndexing, bool requ
 
     auto old_config = m_config;
     m_config = config;
+    m_formatters.clear();
+    for (const auto& entry : config.formatters.value()) {
+        auto arguments = parseFormatterCommand(entry.command.value(), config.env.value());
+        auto useScope = entry.useSlangFormatScope.value();
+        if (!useScope && arguments) {
+            auto executable = fs::path(arguments->front()).filename().string();
+#ifdef _WIN32
+            slang::strToLower(executable);
+#endif
+            useScope = (executable == "slang-format" || executable == "slang-format.exe") &&
+                       std::ranges::none_of(*arguments, [](const std::string& arg) {
+                           return arg == "--config" || arg.starts_with("--config=") ||
+                                  arg == "--config-json" || arg.starts_with("--config-json=");
+                       });
+        }
+        m_formatters.push_back({entry, std::move(arguments), useScope.value_or(false)});
+    }
     m_driver = std::move(newDriver);
     m_buildfile = std::move(buildfile);
     m_topFile.reset();
@@ -878,6 +955,7 @@ bool SlangServer::loadConfig(const Config& config, bool forceIndexing, bool requ
 
     // Send config to editor client if it needs to parse general configs
     m_client.setConfig(m_config);
+    updateFormattingRegistration();
     return true;
 }
 
@@ -1314,6 +1392,127 @@ SlangServer::getDocDocumentSymbol(const lsp::DocumentSymbolParams& params) {
     }
     ERROR("Document {} not found", params.textDocument.uri.getPath());
     return std::vector<lsp::SymbolInformation>{};
+}
+
+static bool pathIsWithin(const fs::path& path, fs::path directory) {
+    directory = directory.lexically_normal();
+    if (!directory.has_filename())
+        directory = directory.parent_path();
+    auto relative = path.lexically_relative(directory);
+    return !relative.empty() && *relative.begin() != "..";
+}
+
+static bool inSlangFormatScope(const fs::path& path) {
+    struct Scope {
+        std::vector<std::string> projectPaths;
+        std::vector<std::string> excludeDirectoryNames;
+    };
+
+    for (auto dir = fs::weakly_canonical(path.parent_path());; dir = dir.parent_path()) {
+        auto configPath = dir / ".slang" / "format.json";
+        if (fs::exists(configPath)) {
+            auto scope = rfl::json::load<Scope, rfl::DefaultIfMissing>(configPath.string());
+            if (!scope) {
+                throw lsp::RequestFailed(fmt::format("Failed to read '{}': {}", configPath.string(),
+                                                     scope.error().what()));
+            }
+            auto relative = fs::weakly_canonical(path).lexically_relative(dir);
+            if (relative.empty() || *relative.begin() == "..")
+                return true;
+            for (const auto& part : relative.parent_path()) {
+                if (std::ranges::find(scope->excludeDirectoryNames, part.string()) !=
+                    scope->excludeDirectoryNames.end())
+                    return false;
+            }
+            return scope->projectPaths.empty() ||
+                   std::ranges::any_of(scope->projectPaths, [&](const std::string& entry) {
+                       return pathIsWithin(relative, entry);
+                   });
+        }
+        if (dir == dir.parent_path())
+            return true;
+    }
+}
+
+std::optional<std::vector<lsp::TextEdit>> SlangServer::getDocFormatting(
+    const lsp::DocumentFormattingParams& params, lsp::RequestContext ctx) {
+    auto doc = m_driver->getDocument(params.textDocument.uri);
+    if (!doc)
+        return std::nullopt;
+
+    const auto path = fs::path(params.textDocument.uri.getPath()).lexically_normal();
+    const auto root = m_workspaceFolder ? fs::path(m_workspaceFolder->uri.getPath())
+                                        : fs::current_path();
+    auto contains = [&](const std::optional<std::vector<std::string>>& dirs) {
+        return dirs && std::ranges::any_of(*dirs, [&](const std::string& dir) {
+                   return pathIsWithin(path, root / dir);
+               });
+    };
+    auto formatter = std::ranges::find_if(m_formatters, [&](const DocumentFormatter& entry) {
+        return (!entry.config.dirs.value() || contains(entry.config.dirs.value())) &&
+               !contains(entry.config.excludeDirs.value());
+    });
+    if (formatter == m_formatters.end())
+        return std::nullopt;
+    if (formatter->useSlangFormatScope && !inSlangFormatScope(path))
+        return std::vector<lsp::TextEdit>{};
+
+    if (!formatter->arguments)
+        throw lsp::RequestFailed(formatter->arguments.error().what());
+    auto arguments = *formatter->arguments;
+    for (auto& argument : arguments) {
+        const std::string_view placeholder = "{file}";
+        for (auto at = argument.find(placeholder); at != std::string::npos;
+             at = argument.find(placeholder, at + path.string().size()))
+            argument.replace(at, placeholder.size(), path.string());
+    }
+
+    auto text = doc->getText();
+    if (!text.empty() && text.back() == '\0')
+        text.remove_suffix(1);
+    ctx.info("Running formatter: {}", fmt::join(arguments, " "));
+    const auto timeout = std::chrono::milliseconds(formatter->config.timeout.value());
+    auto result = runProcess(
+        arguments, text,
+        {.timeout = timeout,
+         .cancelled = [&] { return ctx.isCancelled(); },
+         // Formatted text is about the size of the input; far more means a runaway formatter.
+         .maxOutput = 2 * text.size() + (1 << 20)});
+    if (!result)
+        throw lsp::RequestFailed(fmt::format("Failed to run formatter '{}'", arguments[0]));
+    ctx.throwIfCancelled("formatter");
+
+    // Show the first lines of what the formatter reported.
+    auto firstLines = [](std::string_view message) {
+        size_t end = 0;
+        for (int line = 0; line < 5 && end != std::string_view::npos; ++line)
+            end = message.find('\n', end + 1);
+        return message.substr(0, end);
+    };
+    if (result->stopped == ProcessStop::Timeout) {
+        throw lsp::RequestFailed(fmt::format("Formatting timed out after {}ms", timeout.count()));
+    }
+    if (result->stopped == ProcessStop::OutputLimit)
+        throw lsp::RequestFailed("Formatter produced too much output");
+    if (result->exitCode != 0) {
+        throw lsp::RequestFailed(
+            result->error.empty()
+                ? fmt::format("Formatter exited with code {}", result->exitCode)
+                : fmt::format("Formatting failed:\n{}", firstLines(result->error)));
+    }
+    if (result->output.empty())
+        throw lsp::RequestFailed("Formatter produced no output");
+    if (!result->error.empty())
+        ctx.warn("Formatter reported:\n{}", firstLines(result->error));
+
+    if (result->output == text)
+        return std::vector<lsp::TextEdit>{};
+    return std::vector<lsp::TextEdit>{lsp::TextEdit{
+        .range = {.start = {0, 0},
+                  .end = toPosition(slang::SourceLocation(doc->getBuffer(), text.size()),
+                                    doc->getSourceManager())},
+        .newText = std::move(result->output),
+    }};
 }
 
 std::optional<std::vector<lsp::DocumentHighlight>> SlangServer::getDocDocumentHighlight(

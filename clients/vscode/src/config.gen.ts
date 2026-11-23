@@ -44,6 +44,8 @@ export interface Config {
   inlayHints?: Config__InlayHints
   /** Builds for direct .f selection or command-based .f generation */
   builds?: Config__Build[]
+  /** External formatters used for document formatting. A document uses the first entry whose directories contain it. */
+  formatters?: Config__Formatter[]
 }
 
 export interface Config__Build {
@@ -53,6 +55,19 @@ export interface Config__Build {
   glob?: string
   /** Optional command that produces .f content on stdout when passed the selected file */
   command?: string
+}
+
+export interface Config__Formatter {
+  /** Formatter command, run without a shell. The document is written to stdin and the formatted text is read from stdout. `{file}` is replaced with the document path. Supports $VAR, ${VAR}, and $(VAR) environment variables. */
+  command?: string
+  /** Directories to format, relative to the workspace root. Formats the whole workspace if omitted. */
+  dirs?: string[] | null
+  /** Directories to leave unformatted, relative to the workspace root. Takes precedence over dirs. */
+  excludeDirs?: string[] | null
+  /** Check projectPaths and excludeDirectoryNames in the nearest .slang/format.json before running this formatter. Defaults to true for slang-format commands using automatic config discovery. */
+  useSlangFormatScope?: boolean | null
+  /** Milliseconds to wait for the formatter before stopping it. Set to 0 to disable the limit. */
+  timeout?: number
 }
 
 export interface Config__HoverConfig {
