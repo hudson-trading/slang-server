@@ -969,6 +969,7 @@ typedef enum {
     ^^^^^^^^^^ Sym STATE_IDLE : EnumValue
 
     STATE_ACTIVE[4],
+    ^^^^^^^^^^^^ Sym STATE_ACTIVE : EnumRange
 
     STATE_DONE
     ^^^^^^^^^^ Sym STATE_DONE : EnumValue

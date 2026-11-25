@@ -254,6 +254,21 @@ private:
 
     void copyOpenDocumentsFrom(const ServerDriver* oldDriver);
 
+    /// Spelling shared by the edits in a rename request.
+    struct RenameSpelling {
+        /// Replacement identifier, with any generated enum suffix removed.
+        std::string_view replacement;
+        /// Shared enum base when a reference in this rename belongs to a ranged declaration.
+        std::string enumBase;
+    };
+
+    /// Collect the reference component, including all siblings of a ranged enum for rename.
+    std::optional<std::vector<lsp::Location>> findReferences(const URI& uri,
+                                                             const lsp::Position& position,
+                                                             bool includeDeclaration,
+                                                             const lsp::RequestContext& ctx,
+                                                             RenameSpelling* rename);
+
     /// @brief Run shallow analysis and publish diagnostics and inactive regions for one document
     void analyzeDocument(SlangDoc& doc, const lsp::RequestContext& ctx = {});
 
@@ -263,7 +278,8 @@ private:
     /// Helper to add member references to the references vector
     void addMemberReferences(std::vector<lsp::Location>& references,
                              const ast::Symbol& parentSymbol, const ast::Symbol& targetSymbol,
-                             bool isTypeMember = false, const lsp::RequestContext& ctx = {});
+                             std::string_view targetName, bool isTypeMember,
+                             const lsp::RequestContext& ctx);
 
     void publishInactiveRegions(SlangDoc& doc, const lsp::RequestContext& ctx = {});
 };

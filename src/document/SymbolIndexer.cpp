@@ -373,7 +373,8 @@ void SymbolIndexer::handle(const slang::ast::InstanceSymbol& sym) {
 
 void SymbolIndexer::handle(const slang::ast::EnumValueSymbol& sym) {
     auto& syntax = sym.getSyntax()->as<slang::syntax::DeclaratorSyntax>();
-    if (syntax.dimensions.empty()) {
+    // The base token denotes the whole range. One value identifies its shared declaration.
+    if (syntax.dimensions.empty() || !symdex.contains(&syntax.name)) {
         addSymbol(&syntax.name, sym);
     }
 }

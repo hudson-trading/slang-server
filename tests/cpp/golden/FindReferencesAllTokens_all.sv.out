@@ -967,6 +967,7 @@ typedef enum {
     ^^^^^^^^^^ Refs[1]
 
     STATE_ACTIVE[4],
+    ^^^^^^^^^^^^ Refs[1]
 
     STATE_DONE
     ^^^^^^^^^^ Refs[1]

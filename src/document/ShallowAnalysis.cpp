@@ -46,23 +46,6 @@
 namespace server {
 using namespace slang;
 
-// Helper to check if two symbols represent the same semantic entity.
-// After normalization in getSymbolAtToken, most symbols should have pointer equality.
-// This fallback handles edge cases where different instance bodies create different
-// symbol objects for the same source-level declaration (e.g., parameters).
-static bool symbolsMatch(const ast::Symbol* a, const ast::Symbol* b) {
-    if (!a || !b) {
-        return false;
-    }
-    if (a == b) {
-        return true;
-    }
-    // Match by location as a fallback
-    if (a->location == b->location) {
-        return true;
-    }
-    return false;
-}
 ShallowAnalysis::ShallowAnalysis(BufferID buffer, std::shared_ptr<ShallowCompilation> compilation) :
     syntaxes(*compilation->getSyntaxTree(), buffer),
     m_sourceManager(compilation->getSourceManager()), m_buffer(buffer),
@@ -1262,56 +1245,38 @@ std::vector<lsp::InlayHint> ShallowAnalysis::getInlayHints(lsp::Range range,
 }
 
 void ShallowAnalysis::addLocalReferences(std::vector<lsp::Location>& references,
-                                         SourceLocation targetLocation,
+                                         const ast::Symbol& target,
                                          std::string_view targetName) const {
-    // Get the token and symbol at the target location (may be in a different buffer)
+    const auto& path = m_sourceManager.getFullPath(m_buffer);
+    auto collect = [&](auto matchesName) {
+        for (const auto* token : syntaxes.collected) {
+            if (!matchesName(token->valueText()))
+                continue;
+            auto symbols = getSymbolsAtToken(token);
+            if (std::ranges::none_of(symbols, [&](const ast::Symbol* symbol) {
+                    return symbol->location == target.location;
+                }))
+                continue;
 
-    auto it = syntaxes.collected.begin();
-    auto end = syntaxes.collected.end();
-
-    const ast::Symbol* targetSymbol = nullptr;
-    // First loop: find the target symbol by matching the token location
-    for (; it != end; ++it) {
-        const auto* token = *it;
-        if (token->valueText() != targetName) {
-            continue;
+            references.push_back(lsp::Location{
+                .uri = URI::fromFile(path),
+                .range = toRange(token->range(), m_sourceManager),
+            });
         }
+    };
 
-        // Check if this is the token at the target location
-        auto tokenSymbols = getSymbolsAtToken(token);
-        auto targetIt = std::ranges::find_if(tokenSymbols, [&](const ast::Symbol* symbol) {
-            return symbol->location == targetLocation;
-        });
-        if (targetIt != tokenSymbols.end()) {
-            targetSymbol = *targetIt;
-            break;
-        }
-    }
-
-    if (!targetSymbol) {
+    const auto* range = getRangedEnumDeclarator(target);
+    if (!range) {
+        collect([&](std::string_view name) { return name == targetName; });
         return;
     }
 
-    // Second loop: continue from where we left off to find all references
-    auto path = m_sourceManager.getFullPath(m_buffer);
-    for (; it != end; ++it) {
-        const auto* token = *it;
-        if (token->valueText() != targetName) {
-            continue;
-        }
-
-        auto tokenSymbols = getSymbolsAtToken(token);
-        if (std::ranges::none_of(tokenSymbols, [&](const ast::Symbol* symbol) {
-                return symbolsMatch(symbol, targetSymbol);
-            })) {
-            continue;
-        }
-
-        references.push_back(lsp::Location{
-            .uri = URI::fromFile(path),
-            .range = toRange(token->range(), m_sourceManager),
-        });
-    }
+    // The base names the whole range. A generated name also matches its shared declaration.
+    auto base = range->name.valueText();
+    if (targetName == base)
+        collect([&](std::string_view name) { return name.starts_with(base); });
+    else
+        collect([&](std::string_view name) { return name == targetName || name == base; });
 }
 
 std::vector<lsp::DocumentLink> ShallowAnalysis::getDocLinks() const {

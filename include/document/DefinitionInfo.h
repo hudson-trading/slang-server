@@ -67,6 +67,26 @@ struct DefinitionInfo {
         std::vector<lsp::LocationLink> getDefinition(const slang::SourceManager& sm) const;
     };
 
+    /// A ranged enum base declares multiple values with no single semantic name or value.
+    struct EnumRangeTarget {
+        /// Source of the entire enum member range.
+        SyntaxTarget declaration;
+
+        /// Base name shared by the generated values.
+        const slang::parsing::Token& nameToken() const { return declaration.nameToken; }
+
+        bool operator==(const EnumRangeTarget&) const = default;
+
+        /// Show the source declaration of the range.
+        markup::Document getHover(const slang::SourceManager& sm, slang::BufferID docBuffer,
+                                  const Config::HoverConfig& hovers) const;
+
+        /// Navigate to the base name.
+        std::vector<lsp::LocationLink> getDefinition(const slang::SourceManager& sm) const {
+            return declaration.getDefinition(sm);
+        }
+    };
+
     struct SymbolTarget {
         // A semantic symbol can have more than one declaration site that is useful to display.
         // For example, a modport port has both its directional declaration and the declaration of
@@ -198,7 +218,7 @@ struct DefinitionInfo {
     };
 
     using Target = std::variant<SymbolTarget, PortConnectionTarget, MacroTarget,
-                                SystemSubroutineTarget, IncludeTarget>;
+                                SystemSubroutineTarget, IncludeTarget, EnumRangeTarget>;
 
     // The things this token resolves to, in semantic / elaboration order.
     std::vector<Target> targets;

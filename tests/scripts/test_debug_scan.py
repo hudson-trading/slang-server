@@ -78,6 +78,16 @@ class DebugScanTests(unittest.TestCase):
         )
         self.assertGreater(report["documents"][1]["completionChecks"], 0)
 
+    def test_ranged_enum_in_two_include_contexts(self):
+        sources = {
+            "types.svh": "typedef enum { ITEM[2] } kind_t;\n",
+            "first.sv": 'module first;\n`include "types.svh"\nint a = ITEM0;\nendmodule\n',
+            "second.sv": 'module second;\n`include "types.svh"\nint b = ITEM1;\nendmodule\n',
+        }
+        report = self.run_scan(sources, native=True)
+        self.assertEqual(report["summary"]["filesScanned"], 3)
+        self.assertEqual(report["summary"]["issues"], 0)
+
     def test_grouping_and_utf8_positions(self):
         source = "module top; initial begin /* é */ missing(); end endmodule\r\n"
         report = self.run_scan({"one.sv": source, "two.sv": source}, expected_status=1)

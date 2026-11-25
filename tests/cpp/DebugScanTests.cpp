@@ -301,13 +301,8 @@ module top;
 endmodule
 )");
     auto result = server.debugScanDocument({doc.m_uri});
-    for (const auto& diagnostic : result.diagnostics) {
-        INFO(rfl::json::write(diagnostic));
-        CHECK(rfl::get<std::string>(*diagnostic.code) == "missing-reference");
-        CHECK(std::ranges::any_of(std::array{"ENTRY0", "ENTRY1", "ITEM3", "ITEM4"}, [&](auto name) {
-            return diagnostic.range.start == doc.before(name).getPosition();
-        }));
-    }
+    INFO(rfl::json::write(result.diagnostics));
+    CHECK(result.diagnostics.empty());
 }
 
 TEST_CASE("Debug scan checks built-in hovers and completions without requiring source",

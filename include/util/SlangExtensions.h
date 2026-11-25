@@ -18,7 +18,14 @@ class Type;
 class Symbol;
 } // namespace slang::ast
 
+namespace slang::syntax {
+struct DeclaratorSyntax;
+}
+
 namespace server {
+
+/// Return the shared source declarator for a generated enum value such as ENTRY0.
+const slang::syntax::DeclaratorSyntax* getRangedEnumDeclarator(const slang::ast::Symbol& symbol);
 
 /// @brief Check if a syntax tree has valid (latest) buffers in the source manager
 /// @param sm The source manager to check against
