@@ -40,8 +40,9 @@ vim.lsp.buf.execute_command({
 The scan uses the current buffer, including unsaved changes, and its selected
 include/design context. It publishes warnings alongside existing compiler
 diagnostics with source `slang-server-debug` and codes `missing-hover-goto`,
-`definition-name-mismatch`, and `missing-completion`. Missing hover and goto results
-share one diagnostic per token; `data.missingFeatures` records which checks failed.
+`definition-name-mismatch`, `missing-reference`, and `missing-completion`. Missing
+hover and goto results share one diagnostic per token with the failed checks
+listed in `data.missingFeatures`.
 Rerunning replaces the previous
 scan findings; edits, reanalysis, and closing the document clear them. Cancelled
 scans leave the previous findings intact. The command returns the same findings
@@ -61,9 +62,22 @@ Comments, strings, disabled preprocessor branches, and expansion-only tokens are
 excluded. Macro completions use the full name prefix to avoid truncation of the
 server's bounded macro list.
 
+For each goto link to an HDL declaration, the scan runs Find References at the
+start of its target selection with `includeDeclaration: true`. The results must
+contain the original token's URI and exact range. This checks declaration sites
+too. For example, an implicit port connection can lead to both a port and a
+local signal, and each destination must return the connection. A
+`missing-reference` warning marks the original token and names the failing
+destination (file, one-based line and byte column). The `referenceChecks` count
+is the number of links checked. Tokens sharing a destination reuse its results
+within the document scan. A missing goto has no round trip to check. Gotos to
+command-line defines in flag files are also excluded.
+
 These are coverage candidates, not proof of a server bug. The scan recognizes
 common reference syntax even when lookup fails, but matching names do not prove
-that targets belong to the correct scope. It does not validate hover contents,
+that targets belong to the correct scope. A round trip detects an omitted use
+even when other references succeed. Extra references and mutually consistent
+wrong targets can still pass. The scan does not validate hover contents,
 completion resolution, or cover
 every possible declaration and incomplete-edit context.
 
@@ -133,7 +147,7 @@ An agent working on slang-server should:
    `completionCount`) to reproduce the failed request.
 3. Reduce it to a minimal SystemVerilog example with generic names before adding a
    regression test to slang-server. Do not copy proprietary source into this repo.
-4. Fix the corresponding lookup, hover, or completion path, run the regression and
-   server tests, rebuild `slang_server`, then rerun the same scan to check the group.
+4. Fix the corresponding lookup, hover, references, or completion path, run the
+   regression and server tests, rebuild `slang_server`, then rerun the scan to check the group.
 
 The runner creates a triage report; it does not modify source or file remote issues.

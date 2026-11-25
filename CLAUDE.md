@@ -55,7 +55,7 @@ We use `uv` for managing the python venv and requirements
 Build with `-DSLANG_SERVER_DEBUG=ON` to enable debug hovers and the
 `slang.debug.scanDocument` command. Agents can run
 `build/bin/slang-server --debug-scan /path/to/repo/folder --workspace /path/to/repo --output /tmp/scan.json`
-to collect and group missing hover, definition, and completion findings. See
+to collect and group hover, definition, reference, and completion findings. See
 [the scan guide](docs/development/debug-scans.md) for the protocol, report format,
 and triage workflow. Reduce proprietary examples to generic regression tests
 before fixing slang-server.

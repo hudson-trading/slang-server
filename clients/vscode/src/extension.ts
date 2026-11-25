@@ -214,7 +214,7 @@ File input is sent to stdin, and formatted output is read from stdout.',
         const result = await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
-            title: 'Scanning hovers, definitions, and completions',
+            title: 'Scanning hovers, definitions, references, and completions',
             cancellable: true,
           },
           (_progress, token) =>

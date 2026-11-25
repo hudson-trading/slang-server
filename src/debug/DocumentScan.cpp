@@ -6,6 +6,8 @@
 #include "util/Converters.h"
 #include <algorithm>
 #include <fmt/ranges.h>
+#include <map>
+#include <set>
 #include <unordered_set>
 
 #include "slang/syntax/AllSyntax.h"
@@ -30,6 +32,23 @@ DebugScanResult SlangServer::debugScanDocument(const lsp::TextDocumentIdentifier
     std::ranges::sort(disabled, {}, &SourceRange::start);
     size_t disabledIndex = 0;
     std::unordered_set<size_t> seen;
+    // Several uses can navigate to the same declaration. Keep only ranges in the scanned file.
+    std::map<std::pair<std::string, lsp::Position>, std::set<lsp::Range>> referencesByTarget;
+    auto referencesAt = [&](const URI& uri, lsp::Position position) -> const std::set<lsp::Range>& {
+        auto [it, inserted] = referencesByTarget.try_emplace({uri.str(), position});
+        if (!inserted)
+            return it->second;
+        auto refs = getDocReferences(
+            {.context = {.includeDeclaration = true}, .textDocument = {uri}, .position = position},
+            ctx);
+        if (refs) {
+            for (const auto& ref : *refs) {
+                if (ref.uri == document.uri)
+                    it->second.insert(ref.range);
+            }
+        }
+        return it->second;
+    };
     for (const auto* token : analysis->syntaxes.collected) {
         ctx.throwIfCancelled("during document scan");
         const auto* syntax = analysis->syntaxes.getTokenParent(token);
@@ -89,6 +108,7 @@ DebugScanResult SlangServer::debugScanDocument(const lsp::TextDocumentIdentifier
         auto label = std::string(token->valueText());
         std::vector<std::string> missingFeatures;
         std::vector<std::string> targetNames;
+        const auto tokenRange = toRange(token->range(), sourceManager());
         auto report = [&](std::string code, std::string message, std::string completionKind = "",
                           std::string trigger = "", size_t completionCount = 0) {
             struct Context {
@@ -102,7 +122,7 @@ DebugScanResult SlangServer::debugScanDocument(const lsp::TextDocumentIdentifier
                 std::vector<std::string> missingFeatures;
                 std::vector<std::string> targetNames;
             };
-            auto range = toRange(token->range(), sourceManager());
+            auto range = tokenRange;
             if (!m_client.capabilities.utf8Positions) {
                 const auto lineStart = token->location().offset() - range.start.character;
                 for (auto* endpoint : {&range.start, &range.end}) {
@@ -145,16 +165,30 @@ DebugScanResult SlangServer::debugScanDocument(const lsp::TextDocumentIdentifier
         if (!hasHover)
             missingFeatures.push_back("hover");
 
-        const bool sourcelessMacro =
-            definition && definition->macro() && definition->macro()->commandLineDefine() &&
-            definition->macro()->commandLineDefine()->defineSourceFile.empty();
+        const auto* flag = definition && definition->macro()
+                               ? definition->macro()->commandLineDefine()
+                               : nullptr;
+        const bool sourcelessMacro = flag && flag->defineSourceFile.empty();
         if (!builtin && !sourcelessMacro) {
             ++result.definitionChecks;
             // Navigation also activates design instances; query its target backend directly
             // so a scan preserves the user's selected instance and include context.
-            const bool hasDefinition = definition && !definition->getDefinitionLspLinks().empty();
-            if (!hasDefinition)
+            auto links = definition ? definition->getDefinitionLspLinks()
+                                    : std::vector<lsp::LocationLink>{};
+            if (links.empty())
                 missingFeatures.push_back("go-to-definition");
+            // Command-line defines navigate to a flag in a config or file list.
+            if (!flag) {
+                for (const auto& link : links) {
+                    ++result.referenceChecks;
+                    const auto start = link.targetSelectionRange.start;
+                    if (!referencesAt(link.targetUri, start).contains(tokenRange))
+                        report("missing-reference",
+                               fmt::format("References from {}:{}:{} omit '{}' here",
+                                           link.targetUri.getPath(), start.line + 1,
+                                           start.character + 1, label));
+                }
+            }
         }
         if (!missingFeatures.empty())
             report("missing-hover-goto",

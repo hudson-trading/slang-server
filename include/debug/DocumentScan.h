@@ -23,6 +23,8 @@ struct DebugScanResult {
     size_t hoverChecks = 0;
     /// Number of source definition requests checked, excluding built-in symbols.
     size_t definitionChecks = 0;
+    /// Number of token-to-definition links checked for a reference back to the token.
+    size_t referenceChecks = 0;
     /// Number of reference sites checked for their expected completion label.
     size_t completionChecks = 0;
     /// Findings with stable codes and syntax / completion context in diagnostic data.
