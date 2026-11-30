@@ -388,6 +388,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "slang.launchCommand": {
+          "default": "${LS_LAUNCH_CMD}",
+          "description": "Command used to start the language server. Must contain the ${LS_LAUNCH_CMD} placeholder, which is replaced with the resolved slang.path plus slang.args (or slang.debugArgs when debugging). Use this to wrap the server in a setup script or submit it to a cluster (for example bsub). Run \"slang: Restart Language Server\" to apply changes.",
+          "markdownDescription": "Command used to start the language server.\n\n**Note:** The command must contain the `${LS_LAUNCH_CMD}` placeholder. It is replaced with the full command that starts slang-server for the resolved `slang.path` and `slang.args` (or `slang.debugArgs` when debugging).\n\n**Examples:**\n\n- Submit the language server command to bsub:\n\n  `bsub -I ... '${LS_LAUNCH_CMD}'`\n\n- Run a command before starting the language server:\n\n  `bash -c 'source setup.env ; ${LS_LAUNCH_CMD}'`\n\nDefault: `${LS_LAUNCH_CMD}`\n\nRun \"slang: Restart Language Server\" to apply changes.",
+          "type": "string"
         }
       }
     },

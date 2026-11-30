@@ -35,6 +35,7 @@ import { glob } from 'glob'
 import { SlangClientInfoFeature } from './lib/clientInfo'
 import { InactiveRegionsFeature } from './lib/inactiveRegions'
 import { DebugScanFeature, debugScanCommand } from './lib/debugScan'
+import { LS_LAUNCH_CMD_PLACEHOLDER, resolveLaunchCommand } from './lib/launchCommand'
 
 export var ext: SlangExtension
 
@@ -283,6 +284,22 @@ File input is sent to stdin, and formatted output is read from stdout.',
       'Arguments to pass to slang-server when debugging. Run "slang: Restart Language Server" to apply changes.',
   })
 
+  launchCommand: ConfigObject<string> = new ConfigObject({
+    default: LS_LAUNCH_CMD_PLACEHOLDER,
+    description:
+      'Command used to start the language server. Must contain the ${LS_LAUNCH_CMD} placeholder, which is replaced with the resolved slang.path plus slang.args (or slang.debugArgs when debugging). Use this to wrap the server in a setup script or submit it to a cluster (for example bsub). Run "slang: Restart Language Server" to apply changes.',
+    markdownDescription:
+      'Command used to start the language server.\n\n' +
+      '**Note:** The command must contain the `${LS_LAUNCH_CMD}` placeholder. It is replaced with the full command that starts slang-server for the resolved `slang.path` and `slang.args` (or `slang.debugArgs` when debugging).\n\n' +
+      '**Examples:**\n\n' +
+      '- Submit the language server command to bsub:\n\n' +
+      '  `bsub -I ... \'${LS_LAUNCH_CMD}\'`\n\n' +
+      '- Run a command before starting the language server:\n\n' +
+      '  `bash -c \'source setup.env ; ${LS_LAUNCH_CMD}\'`\n\n' +
+      'Default: `${LS_LAUNCH_CMD}`\n\n' +
+      'Run "slang: Restart Language Server" to apply changes.',
+  })
+
   /// The final config from slang-server json files
   slangConfig: slang.Config = {}
 
@@ -294,10 +311,23 @@ File input is sent to stdin, and formatted output is read from stdout.',
     }
     this.logger.info('Starting language server')
 
-    // this.logger.info("using path " + slangServerPath)
+    let runLaunch
+    let debugLaunch
+    try {
+      const launchCommand = this.launchCommand.getValue()
+      runLaunch = resolveLaunchCommand(launchCommand, slangServerPath, this.args.getValue())
+      debugLaunch = resolveLaunchCommand(launchCommand, slangServerPath, this.debugArgs.getValue())
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.logger.error(message)
+      await vscode.window.showErrorMessage(message)
+      return
+    }
+
+    // this.logger.info(`Launching language server: ${runLaunch.command} ${runLaunch.args.join(' ')}`)
     const serverOptions: ServerOptions = {
-      run: { command: slangServerPath, args: this.args.getValue() },
-      debug: { command: slangServerPath, args: this.debugArgs.getValue() },
+      run: runLaunch,
+      debug: debugLaunch,
     }
 
     const clientOptions: LanguageClientOptions = {

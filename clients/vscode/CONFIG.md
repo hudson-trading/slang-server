@@ -39,3 +39,7 @@
 - `slang.debugArgs`: array = []
 
   Arguments to pass to slang-server when debugging. Run "slang: Restart Language Server" to apply changes.
+
+- `slang.launchCommand`: string = "${LS_LAUNCH_CMD}"
+
+  Command used to start the language server. Must contain the ${LS_LAUNCH_CMD} placeholder, which is replaced with the resolved slang.path plus slang.args (or slang.debugArgs when debugging). Use this to wrap the server in a setup script or submit it to a cluster (for example bsub). Run "slang: Restart Language Server" to apply changes.
