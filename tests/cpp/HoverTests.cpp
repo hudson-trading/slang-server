@@ -220,13 +220,14 @@ endmodule
     REQUIRE(hover);
     auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
     CAPTURE(content);
-    CHECK(content.find("Driven by always_comb at [test.sv:6:5]") != std::string::npos);
-    CHECK(content.find("Driven by always_ff at [test.sv:6:5]") != std::string::npos);
+    CHECK(content.find("by always_comb at [test.sv:6:5]") != std::string::npos);
+    CHECK(content.find("by always_ff at [test.sv:6:5]") != std::string::npos);
+    CHECK(countSubstring(content, "Also driven by always_") == 1);
     CHECK(countSubstring(content, "Expanded from") == 2);
     CHECK(countSubstring(content, "`DRIVE_PAIR(clk, value)") == 2);
     CHECK(content.find("driver_macros.svh#L") == std::string::npos);
 
-    auto combHeader = content.find("Driven by always_comb");
+    auto combHeader = content.find("by always_comb");
     auto combExpansion = content.find("Expanded from", combHeader);
     auto nextSection = content.find("\n\n---\n\n", combHeader);
     CHECK(combHeader < combExpansion);
@@ -262,14 +263,11 @@ endmodule
 
     auto driverHeader = content.find("Driven via port");
     auto expansion = content.find("Expanded from", driverHeader);
-    auto nextSection = content.find("\n\n---\n\n", driverHeader);
     auto aNode = content.find(".a(value)");
     auto bNode = content.find(".b(value)");
     CHECK(driverHeader < expansion);
-    CHECK(expansion < nextSection);
-    bool nodesAreSeparated = (aNode < nextSection && nextSection < bNode) ||
-                             (bNode < nextSection && nextSection < aNode);
-    CHECK(nodesAreSeparated);
+    CHECK(content.find("\n\n````systemverilog", std::min(aNode, bNode)) < std::max(aNode, bNode));
+    CHECK(countSubstring(content, "\ndriven by continuous assignment for") == 2);
 }
 
 TEST_CASE("HoverDocCommentUsesSeparateSection") {
@@ -545,12 +543,21 @@ TEST_CASE("HoverExplicitPortShowsInputDriver") {
     ServerHarness server;
 
     auto doc = server.openFile("test.sv", R"(
+module producer(output logic [7:0] data);
+    always_comb data = 8'h42;
+endmodule
+
 module leaf(input logic [7:0] data);
+endmodule
+
+module combined_leaf(input logic [7:0] data);
 endmodule
 
 module top;
     logic [7:0] value;
+    producer source(.data(value));
     leaf u(.data(value));
+    combined_leaf combined(.data(value ^ 8'h1));
 endmodule
 )");
 
@@ -560,7 +567,646 @@ endmodule
     auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
     CAPTURE(content);
     CHECK(content.find("input logic [7:0] data") != std::string::npos);
-    CHECK(content.find("Driven via port from `leaf u`") != std::string::npos);
+    auto driverHeader = content.find("Driven via port from `leaf u`");
+    REQUIRE(driverHeader != std::string::npos);
+    CHECK(content.find("````systemverilog\n.data(value)\n````", driverHeader) != std::string::npos);
+    CHECK(content.find("driven via port from `producer source`", driverHeader) !=
+          std::string::npos);
+    CHECK(content.find("driven by always_comb", driverHeader) != std::string::npos);
+
+    auto combinedCursor = doc.after("combined(.");
+    auto combinedHover = doc.getHoverAt(combinedCursor.m_offset);
+    REQUIRE(combinedHover);
+    auto combinedContent = rfl::get<lsp::MarkupContent>(combinedHover->contents).value;
+    CAPTURE(combinedContent);
+    CHECK(combinedContent.find("Driven via port from `combined_leaf combined`") !=
+          std::string::npos);
+    CHECK(combinedContent.find("driven via port from `producer source`") == std::string::npos);
+    CHECK(combinedContent.find("driven by always_comb") == std::string::npos);
+}
+
+TEST_CASE("HoverInputPortFiltersSelectedDrivers") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module leaf(
+    input logic [1:0] packed_bit,
+    input logic [1:0] ascending_range,
+    input logic [1:0] array_element,
+    input logic [1:0] packed_field,
+    input logic [1:0] unpacked_field,
+    input logic [1:0] dynamic_bit
+);
+endmodule
+
+module top;
+    logic [1:0] bits;
+    assign bits[0] = '0;
+    assign bits[1] = '1;
+
+    logic [0:3] ascending;
+    assign ascending[0:1] = '0;
+    assign ascending[2:3] = '1;
+
+    logic [1:0] array_value [2];
+    assign array_value[0] = '0;
+    assign array_value[1] = '1;
+
+    struct packed { logic [1:0] first, second; } packed_record;
+    assign packed_record.first = '0;
+    assign packed_record.second = '1;
+
+    struct { logic [1:0] first, second; } unpacked_record;
+    assign unpacked_record.first = '0;
+    assign unpacked_record.second = '1;
+
+    logic index;
+    leaf u(
+        .packed_bit(bits[0]),
+        .ascending_range(ascending[0:1]),
+        .array_element(array_value[0]),
+        .packed_field(packed_record.first),
+        .unpacked_field(unpacked_record.first),
+        .dynamic_bit(array_value[0][index])
+    );
+endmodule
+)");
+
+    SymbolRefScanner scanner({doc.before("packed_bit(bits").m_offset,
+                              doc.before("ascending_range(ascending").m_offset,
+                              doc.before("array_element(array_value").m_offset,
+                              doc.before("packed_field(packed_record").m_offset,
+                              doc.before("unpacked_field(unpacked_record").m_offset,
+                              doc.before("dynamic_bit(array_value").m_offset},
+                             /*svOutput=*/true);
+    scanner.scanDocument(doc);
+}
+
+TEST_CASE("HoverInputPortTruncatesUpstreamDriverRange") {
+    std::string range = "[3:0]";
+    std::string connection;
+    std::vector<int> expectedBits;
+    SECTION("Whole signal") {
+        connection = "value";
+        expectedBits = {0};
+    }
+    SECTION("Part select with nonzero offset") {
+        connection = "value[3:2]";
+        expectedBits = {2};
+    }
+    SECTION("Ascending part select") {
+        range = "[0:3]";
+        connection = "value[1:2]";
+        expectedBits = {2};
+    }
+    SECTION("Dynamic part select keeps all possible drivers") {
+        connection = "value[index +: 2]";
+        expectedBits = {0, 1, 2, 3};
+    }
+
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", fmt::format(R"(
+module leaf(input logic data);
+endmodule
+
+module top(input logic [1:0] index);
+    wire {} value;
+    assign value[0] = 1'b0;
+    assign value[1] = 1'b1;
+    assign value[2] = 1'b0;
+    assign value[3] = 1'b1;
+    leaf u(.data({}));
+endmodule
+)",
+                                                      range, connection));
+
+    auto hover = doc.getHoverAt(doc.after("u(.").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    for (int bit = 0; bit < 4; bit++) {
+        CHECK((content.find(fmt::format("assign value[{}]", bit)) != std::string::npos) ==
+              (std::ranges::find(expectedBits, bit) != expectedBits.end()));
+    }
+}
+
+TEST_CASE("HoverNonAnsiInputAliasesShowConnectionsAndDrivers") {
+    std::string highConnection;
+    SECTION("Separate slices") {
+        highConnection = "data[1]";
+    }
+    SECTION("Whole signal and slice") {
+        highConnection = "data";
+    }
+
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", fmt::format(R"(
+module leaf(.hi({}), .lo(data[0]));
+    input [1:0] data;
+endmodule
+
+module top;
+    wire first, second;
+    assign first = 1'b0;
+    assign second = 1'b1;
+    leaf u(.hi(first), .lo(second));
+endmodule
+)",
+                                                      highConnection));
+
+    auto hover = doc.getHoverAt(doc.after("u(.").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(countSubstring(content, ".hi(first)") == 1);
+    CHECK(countSubstring(content, ".lo(second)") == 1);
+    CHECK(countSubstring(content, "assign first = 1'b0;") == 1);
+    CHECK(countSubstring(content, "assign second = 1'b1;") == 1);
+}
+
+TEST_CASE("HoverImplicitInputPortDeduplicatesDrivers") {
+    std::string source;
+    std::string expectedDriver;
+    SECTION("Direct assignment") {
+        source = "assign data = 1'b0;";
+        expectedDriver = source;
+    }
+    SECTION("Output port") {
+        source = "producer source(.data(data));";
+        expectedDriver = "always_comb data = 1'b1;";
+    }
+
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", fmt::format(R"(
+module producer(output logic data);
+    always_comb data = 1'b1;
+endmodule
+
+module leaf(input logic data);
+endmodule
+
+module top;
+    logic data;
+    {}
+    leaf u(.data);
+endmodule
+)",
+                                                      source));
+
+    auto hover = doc.getHoverAt(doc.after("u(.").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(countSubstring(content, expectedDriver) == 1);
+    CHECK(countSubstring(content, "Driven via port from `leaf u`") == 1);
+    if (source.starts_with("producer"))
+        CHECK(countSubstring(content, "Driven via port from `producer source`") == 1);
+}
+
+TEST_CASE("HoverImplicitNarrowInputShowsSharedDriversOnce") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module source(output wire [1:0] data);
+    assign data[0] = 1'b0;
+    assign data[1] = 1'b1;
+endmodule
+module sink(input wire data);
+endmodule
+module top;
+    wire [1:0] data;
+    source producer(.data(data));
+    sink consumer(.data);
+endmodule
+)");
+    auto hover = doc.getHoverAt(doc.after("consumer(.").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(content.find("**Outer**") != std::string::npos);
+    CHECK(content.find("**Inner**") != std::string::npos);
+    CHECK(countSubstring(content, "via port from `source producer`") == 1);
+    CHECK(countSubstring(content, "assign data[0] = 1'b0;") == 1);
+    CHECK(countSubstring(content, "assign data[1] = 1'b1;") == 1);
+}
+
+TEST_CASE("HoverPortDriversDistinguishInstancesOfSameModule") {
+    std::string connection;
+    SECTION("Implicit input connection") {
+        connection = ".data";
+    }
+    SECTION("Explicit input connection") {
+        connection = ".data(data)";
+    }
+
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", fmt::format(R"(
+module leaf #(parameter int WIDTH = 1)(input logic data, output logic result = 1'b1);
+endmodule
+
+module top;
+    wire data;
+    leaf #(.WIDTH(1)) source(.data(1'b0), .result(data));
+    leaf #(.WIDTH(2)) sink({}, .result());
+endmodule
+)",
+                                                      connection));
+
+    auto hover = doc.getHoverAt(doc.after("sink(.").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(countSubstring(content, "Driven via port from `leaf sink`") == 1);
+    CHECK(countSubstring(content, "via port from `leaf source`") == 1);
+    CHECK(countSubstring(content, "driven by initializer for `top.source.result`") == 1);
+    CHECK(countSubstring(content, "output logic result = 1'b1") == 1);
+}
+
+TEST_CASE("HoverPortDriversDistinguishTargetsInSameInstance") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module producer(output logic first = 1'b0, output logic second = 1'b1);
+endmodule
+
+module top;
+    wire [1:0] value;
+    producer source(.first(value[0]), .second(value[1]));
+endmodule
+)");
+
+    auto hover = doc.getHoverAt(doc.before("value;").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(countSubstring(content, "driven by initializer for `top.source.first`") == 1);
+    CHECK(countSubstring(content, "driven by initializer for `top.source.second`") == 1);
+    CHECK(countSubstring(content, "output logic first = 1'b0") == 1);
+    CHECK(countSubstring(content, "output logic second = 1'b1") == 1);
+}
+
+TEST_CASE("HoverSelectedInputFiltersProducerPortDrivers") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module producer(output wire [1:0] data);
+    assign data[0] = 1'b0;
+    assign data[1] = 1'b1;
+endmodule
+
+module leaf(input logic data);
+endmodule
+
+module top;
+    wire [3:0] value;
+    producer source(.data(value[3:2]));
+    leaf u(.data(value[2]));
+endmodule
+)");
+
+    auto hover = doc.getHoverAt(doc.after("u(.").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(content.find("driven via port from `producer source`") != std::string::npos);
+    CHECK(content.find("assign data[0] = 1'b0;") != std::string::npos);
+    CHECK(content.find("assign data[1] = 1'b1;") == std::string::npos);
+}
+
+TEST_CASE("HoverInputDriversUseTheSelectedConnection") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module leaf(input logic data);
+    wire copy = data;
+    wire fixed_copy = $root.top.u0.data;
+endmodule
+module top(input logic a, b);
+    leaf u0(.data(a));
+    leaf u1(.data(b));
+    leaf open_u(.data());
+endmodule
+)");
+    server.setTopLevel(std::string{doc.m_uri.getPath()});
+    REQUIRE(server.setActiveInstance("top.u1"));
+    auto contentAt = [&](std::string_view before) {
+        auto hover = doc.getHoverAt(doc.before(std::string(before)).m_offset);
+        REQUIRE(hover);
+        return rfl::get<lsp::MarkupContent>(hover->contents).value;
+    };
+    for (auto before : {"data);", "data;"}) {
+        auto content = contentAt(before);
+        CAPTURE(before, content);
+        CHECK(content.find("Driven via port from `leaf u1`") != std::string::npos);
+        CHECK(content.find(".data(b)") != std::string::npos);
+        CHECK(content.find(".data(a)") == std::string::npos);
+        CHECK(content.find("from `top top`") == std::string::npos);
+    }
+    auto fixedHover = doc.getHoverAt(doc.after("$root.top.u0.").m_offset);
+    REQUIRE(fixedHover);
+    CHECK(rfl::get<lsp::MarkupContent>(fixedHover->contents).value.find("from `leaf u0`") !=
+          std::string::npos);
+    CHECK(contentAt("data(a)").find("from `leaf u0`") != std::string::npos);
+    CHECK(contentAt("a, b").find("Driven") == std::string::npos);
+    REQUIRE(server.setActiveInstance("top.open_u"));
+    CHECK(contentAt("data);").find("Driven") == std::string::npos);
+    CHECK(contentAt("data()").find("Driven") == std::string::npos);
+}
+
+TEST_CASE("HoverMultiPortDriversFollowSelectedSlices") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module source(.p({a, b}));
+    output logic [3:0] a, b;
+    always_comb a = '1;
+    always_comb b = '0;
+endmodule
+module sink(input wire [3:0] data);
+endmodule
+module top;
+    wire [7:0] w;
+    source s(.p(w));
+    sink low(.data(w[3:0]));
+    sink high(.data(w[7:4]));
+    sink both(.data(w[5:2]));
+endmodule
+)");
+    for (std::string_view instance : {"low", "high", "both"}) {
+        auto hover = doc.getHoverAt(doc.after(fmt::format("{}(.", instance)).m_offset);
+        REQUIRE(hover);
+        auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+        CAPTURE(instance, content);
+        CHECK((content.find("always_comb a = '1;") != std::string::npos) == (instance != "low"));
+        CHECK((content.find("always_comb b = '0;") != std::string::npos) == (instance != "high"));
+        CHECK(content.find("also driven by always_comb") == std::string::npos);
+    }
+}
+
+TEST_CASE("HoverConcatenatedInputTracesItsOperand") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module sink(input .p({hi, lo}));
+    wire hi, lo;
+endmodule
+module top;
+    wire [1:0] data;
+    assign data[1] = 1'b1;
+    assign data[0] = 1'b0;
+    sink u(.p(data));
+endmodule
+)");
+    server.setTopLevel(std::string{doc.m_uri.getPath()});
+    auto hover = doc.getHoverAt(doc.before("lo;").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(content.find(".p(data)") != std::string::npos);
+    CHECK(content.find("assign data[0]") != std::string::npos);
+    CHECK(content.find("assign data[1]") == std::string::npos);
+}
+
+TEST_CASE("HoverSplitPortDriversShowTheDrivingBlockOnce") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module source(.p({data[3], data[1]}));
+    output logic [3:0] data;
+    always_comb data = '0;
+endmodule
+module top;
+    wire [1:0] w;
+    source s(.p(w));
+endmodule
+)");
+    auto hover = doc.getHoverAt(doc.before("w;").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(countSubstring(content, "always_comb data = '0;") == 1);
+}
+
+TEST_CASE("HoverPortDriversFollowActiveDesignHierarchy") {
+    ServerHarness server;
+    auto doc = server.openFile("recursive_ports.sv", R"(
+module sink(input logic data);
+endmodule
+
+module consumer #(parameter int DEPTH = 0)(input logic [1:0] data);
+    if (DEPTH == 0) begin : base
+        sink leaf(.data(data[0]));
+    end else begin : next
+        consumer #(DEPTH - 1) child(.data(data));
+    end
+endmodule
+
+module producer #(parameter int DEPTH = 0)(output logic [1:0] data);
+    if (DEPTH == 0) begin : base
+        always_comb data[0] = 1'b0;
+        always_comb data[1] = 1'b1;
+    end else begin : next
+        producer #(DEPTH - 1) child(.data(data));
+    end
+endmodule
+
+module top;
+    wire [3:0] first_value, second_value;
+    producer #(3) first_source(.data(first_value[3:2]));
+    producer #(3) second_source(.data(second_value[3:2]));
+    consumer #(3) first_sink(.data(first_value[3:2]));
+    consumer #(3) second_sink(.data(second_value[3:2]));
+endmodule
+)");
+
+    auto declaration = doc.before("data);");
+    SECTION("Without a design the input declaration has no parent connection") {
+        auto hover = doc.getHoverAt(declaration.m_offset);
+        REQUIRE(hover);
+        auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+        CAPTURE(content);
+        CHECK(content.find("Driven") == std::string::npos);
+    }
+    SECTION("Active instances trace up input ports and down output ports") {
+        server.setTopLevel(std::string{doc.m_uri.getPath()});
+        for (const auto* instance : {"first", "second"}) {
+            REQUIRE(server.setActiveInstance(
+                fmt::format("top.{}_sink.next.child.next.child.next.child.base.leaf", instance)));
+            auto hover = doc.getHoverAt(declaration.m_offset);
+            REQUIRE(hover);
+            auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+            CAPTURE(instance, content);
+            CHECK(countSubstring(content, "always_comb data[0] = 1'b0;") == 1);
+            CHECK(content.find("always_comb data[1] = 1'b1;") == std::string::npos);
+            CHECK(content.find(fmt::format("top.{}_source.next.child.next.child.next.child.data",
+                                           instance)) != std::string::npos);
+            CHECK(content.find(fmt::format("for `top.{}_value`", instance)) != std::string::npos);
+        }
+
+        auto hover = doc.getHoverAt(doc.before("first_value,").m_offset);
+        REQUIRE(hover);
+        auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+        CAPTURE(content);
+        CHECK(countSubstring(content, "always_comb data[0] = 1'b0;") == 1);
+        CHECK(countSubstring(content, "always_comb data[1] = 1'b1;") == 1);
+    }
+}
+
+TEST_CASE("HoverPortDriversMapExtensionBits") {
+    bool inputExtension = false;
+    bool signedSource = false;
+    SECTION("Input zero extension") {
+        inputExtension = true;
+    }
+    SECTION("Input sign extension") {
+        inputExtension = true;
+        signedSource = true;
+    }
+    SECTION("Output zero extension") {
+    }
+    SECTION("Output sign extension") {
+        signedSource = true;
+    }
+
+    ServerHarness server;
+    auto doc = server.openFile(
+        "test.sv",
+        fmt::format(R"(
+module source(output wire {} [1:0] data);
+    assign data[0] = 1'b0;
+    assign data[1] = 1'b1;
+endmodule
+
+module forward(input .data(value), output .result(value));
+    wire [3:0] value;
+endmodule
+
+module sink(input logic data);
+endmodule
+
+module top;
+    wire {} [1:0] narrow;
+    wire [3:0] wide;
+    source producer(.data({}));
+    {}
+    sink consumer(.data(wide[3]));
+endmodule
+)",
+                    signedSource ? "signed" : "", signedSource ? "signed" : "",
+                    inputExtension ? "narrow" : "wide",
+                    inputExtension ? "forward bridge(.data(narrow), .result(wide));" : ""));
+
+    auto hover = doc.getHoverAt(doc.after("consumer(.").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(content.find("assign data[0] = 1'b0;") == std::string::npos);
+    CHECK((content.find("assign data[1] = 1'b1;") != std::string::npos) == signedSource);
+}
+
+TEST_CASE("HoverPortDriversStopAtAssignments") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module forward(input .data(value), output .result(value));
+    wire value;
+endmodule
+
+module top;
+    logic original;
+    initial original = 1'b1;
+    wire source;
+    assign source = original;
+    wire value;
+    forward first(.data(source), .result(value));
+    forward second(.data(source), .result(value));
+endmodule
+)");
+
+    auto hover = doc.getHoverAt(doc.before("value;", doc.before("module top").m_offset).m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(countSubstring(content, "assign source = original;") == 2);
+    CHECK(content.find("initial original = 1'b1;") == std::string::npos);
+    CHECK(content.find("for `top.first.value`") != std::string::npos);
+    CHECK(content.find("for `top.second.value`") != std::string::npos);
+}
+
+TEST_CASE("HoverPortDriversTerminateOnPortCycles") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module forward(input .data(value), output .result(value));
+    wire value;
+endmodule
+
+module top;
+    wire first_value, second_value;
+    forward first(.data(first_value), .result(second_value));
+    forward second(.data(second_value), .result(first_value));
+endmodule
+)");
+    server.setTopLevel(std::string{doc.m_uri.getPath()});
+
+    auto hover = doc.getHoverAt(doc.before("first_value,").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    CHECK(countSubstring(content, ".data(first_value)") == 1);
+    CHECK(countSubstring(content, ".data(second_value)") == 1);
+    CHECK(countSubstring(content, ".result(first_value)") == 1);
+    CHECK(countSubstring(content, ".result(second_value)") == 1);
+}
+
+TEST_CASE("HoverMultiplePortDriversKeepSeparateBranches") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", R"(
+module source #(parameter int WIDTH = 1)(output logic data = 1'b1);
+endmodule
+
+module top;
+    wire value;
+    source #(.WIDTH(1)) first(.data(value));
+    source #(.WIDTH(2)) second(value);
+endmodule
+)");
+
+    auto hover = doc.getHoverAt(doc.before("value;").m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    auto firstBranch = content.find("Driven via port from `source ");
+    auto secondBranch = content.find("\n\n---\n\nAlso driven via port from `source ");
+    REQUIRE(firstBranch != std::string::npos);
+    REQUIRE(secondBranch != std::string::npos);
+    CHECK(content.find("`source first`") != std::string::npos);
+    CHECK(content.find("`source second`") != std::string::npos);
+    CHECK(countSubstring(content, "driven by initializer") == 2);
+    CHECK(content.find("driven by initializer for `top.first.data`") != std::string::npos);
+    CHECK(content.find("driven by initializer for `top.second.data`") != std::string::npos);
+    CHECK(content.find("\n- ") == std::string::npos);
+    CHECK(content.find("\n> ") == std::string::npos);
+    CHECK(countSubstring(content, "output logic data = 1'b1") == 2);
+    CHECK(content.find("driven by initializer", firstBranch) < secondBranch);
+    CHECK(content.find("driven by initializer", secondBranch) != std::string::npos);
+
+    SymbolRefScanner scanner({doc.before("value;").m_offset}, /*svOutput=*/true);
+    scanner.scanDocument(doc);
+}
+
+TEST_CASE("HoverInstanceArrayInputPortDriverShowsConnection") {
+    ServerHarness server;
+
+    auto doc = server.openFile("test.sv", R"(
+module leaf(input logic clock);
+endmodule
+
+module top(input logic clock);
+    leaf u[2](.clock(clock));
+endmodule
+)");
+
+    auto cursor = doc.after("u[2](.");
+    auto hover = doc.getHoverAt(cursor.m_offset);
+    REQUIRE(hover);
+    auto content = rfl::get<lsp::MarkupContent>(hover->contents).value;
+    CAPTURE(content);
+    auto driverHeader = content.find("Driven via port from `leaf u`");
+    REQUIRE(driverHeader != std::string::npos);
+    CHECK(content.find("````systemverilog\n.clock(clock)\n````", driverHeader) !=
+          std::string::npos);
+    CHECK(content.find("driven via port from `top top`", driverHeader) == std::string::npos);
 }
 
 TEST_CASE("HoverOutputConnectionsShowInnerDriver") {
@@ -591,7 +1237,7 @@ endmodule
     CAPTURE(implicitContent);
     CHECK(implicitContent.find("Driven via port from `implicit_leaf implicit_u`") !=
           std::string::npos);
-    CHECK(implicitContent.find("Driven by always_comb") != std::string::npos);
+    CHECK(implicitContent.find("driven by always_comb") != std::string::npos);
 
     auto explicitCursor = doc.after(".data(");
     auto explicitHover = doc.getHoverAt(explicitCursor.m_offset);
@@ -600,7 +1246,7 @@ endmodule
     CAPTURE(explicitContent);
     CHECK(explicitContent.find("Driven via port from `explicit_leaf explicit_u`") !=
           std::string::npos);
-    CHECK(explicitContent.find("Driven by always_comb") != std::string::npos);
+    CHECK(explicitContent.find("driven by always_comb") != std::string::npos);
 
     auto declarationCursor = doc.after("output logic explicit_");
     auto declarationHover = doc.getHoverAt(declarationCursor.m_offset);
@@ -609,7 +1255,7 @@ endmodule
     CAPTURE(declarationContent);
     CHECK(declarationContent.find("Driven via port from `explicit_leaf explicit_u`") !=
           std::string::npos);
-    CHECK(declarationContent.find("Driven by always_comb") != std::string::npos);
+    CHECK(declarationContent.find("driven by always_comb") != std::string::npos);
 }
 
 TEST_CASE("HoverAndGotoForwardedInterfacePortShowBothSides") {
@@ -902,7 +1548,7 @@ endmodule
     CHECK(countSubstring(valueContent, "**Variable** `math_out_exponent`") == 1);
     CHECK(countSubstring(valueContent, "Generated signals: `4`") == 1);
     CHECK(countSubstring(valueContent, "Driven via port from `producer math`") == 1);
-    CHECK(countSubstring(valueContent, "Driven by always_comb") == 1);
+    CHECK(countSubstring(valueContent, "driven by always_comb") == 1);
 
     auto varying = doc.before("varying_width;");
     auto varyingInfo = doc.getDefinitionInfoAt(varying.m_offset);

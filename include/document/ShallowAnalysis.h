@@ -129,8 +129,10 @@ public:
     }
 
     /// @brief Return the corresponding symbol from the selected full-design instance, if any.
-    const slang::ast::Symbol* getDesignSymbol(const slang::ast::Symbol& shallowSymbol) const {
-        return m_shallowCompilation->getDesignSymbol(shallowSymbol);
+    const slang::ast::Symbol* getDesignSymbol(
+        const slang::ast::Symbol& shallowSymbol,
+        const slang::syntax::SyntaxNode* enclosingDefinition = nullptr) const {
+        return m_shallowCompilation->getDesignSymbol(shallowSymbol, enclosingDefinition);
     }
 
     /// Return the full-design instance referenced by a module, named parameter, or named port

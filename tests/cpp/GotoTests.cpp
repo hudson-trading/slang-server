@@ -308,6 +308,23 @@ TEST_CASE("FindSymbolRef") {
     scanner.scanDocument(hdl);
 }
 
+TEST_CASE("ScanSvMarkersAtStartOfLine") {
+    ServerHarness server;
+    auto doc = server.openFile("test.sv", "module top;\nwire\na,\n b;\nendmodule\n");
+    const auto first = doc.before("a,").m_offset;
+    const auto second = doc.before("b;").m_offset;
+    struct Scanner : SymbolRefScanner {
+        using SymbolRefScanner::SymbolRefScanner;
+        std::optional<server::DefinitionInfo> getElementAt(DocumentHandle* hdl,
+                                                           lsp::uint offset) override {
+            if (offset == selectedOffsets.back())
+                throw std::runtime_error("lookup failed");
+            return SymbolRefScanner::getElementAt(hdl, offset);
+        }
+    } scanner({first, second}, /*svOutput=*/true);
+    scanner.scanDocument(doc);
+}
+
 TEST_CASE("FindSymbolRefHdl") {
     /// Find the referenced symbol at each location in the comms test file.
     ServerHarness server("");

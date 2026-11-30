@@ -330,7 +330,8 @@ ActiveDesignContext::DefinitionOverrides ActiveDesignContext::applyOverrides(
     return result;
 }
 
-const ast::Symbol* ActiveDesignContext::getDesignSymbol(const ast::Symbol& shallowSymbol) const {
+const ast::Symbol* ActiveDesignContext::getDesignSymbol(
+    const ast::Symbol& shallowSymbol, const syntax::SyntaxNode* enclosingDefinition) const {
     if (auto* definition = shallowSymbol.as_if<ast::DefinitionSymbol>()) {
         auto it = m_definitions.find(std::string(definition->name));
         return it == m_definitions.end() ? nullptr : &it->second.instance->getDefinition();
@@ -341,6 +342,22 @@ const ast::Symbol* ActiveDesignContext::getDesignSymbol(const ast::Symbol& shall
         return nullptr;
 
     auto& designCompilation = m_analysis->compilation;
+    if (&body->getCompilation() == &designCompilation)
+        return &shallowSymbol;
+
+    // A shallow tree can index a declaration through any instance in the same file. Resolve
+    // names relative to the active instance of the module containing the queried token.
+    for (auto* scope = body; enclosingDefinition && scope && scope->parentInstance;
+         scope = getContainingInstanceBody(*scope->parentInstance)) {
+        const auto& definition = scope->getDefinition();
+        if (definition.getSyntax() == enclosingDefinition) {
+            auto binding = m_definitions.find(std::string(definition.name));
+            if (binding != m_definitions.end())
+                return mapDesignSymbol(shallowSymbol, *scope, *binding->second.instance,
+                                       designCompilation);
+            break;
+        }
+    }
     auto symbolPath = shallowSymbol.getHierarchicalPath();
     if (!symbolPath.empty() && symbolPath.front() != '.') {
         if (auto* symbol = lookupDesignSymbol(symbolPath, designCompilation))

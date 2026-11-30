@@ -1270,6 +1270,23 @@ std::optional<DefinitionInfo> ServerDriver::getDefinitionInfoAt(const URI& uri,
         return result;
     };
 
+    auto* enclosingDefinition = analysis->getShallowCompilation()->hasActiveDesign() ? declSyntax
+                                                                                     : nullptr;
+    while (enclosingDefinition && !enclosingDefinition->as_if<syntax::ModuleDeclarationSyntax>()) {
+        if (auto* name = enclosingDefinition->as_if<syntax::ScopedNameSyntax>()) {
+            auto first = name->getFirstToken();
+            auto* base = analysis->getSymbolAtToken(
+                analysis->syntaxes.getTokenAt(first.location()));
+            auto* instance = base ? base->as_if<ast::InstanceSymbol>() : nullptr;
+            if (first.kind == parsing::TokenKind::RootSystemName ||
+                (instance && instance->isTopLevel())) {
+                enclosingDefinition = nullptr;
+                break;
+            }
+        }
+        enclosingDefinition = enclosingDefinition->parent;
+    }
+
     auto makeSymbolTarget =
         [&](const ast::Symbol* symbol, const std::shared_ptr<ShallowAnalysis>& symbolAnalysis,
             bool renderInterfaceConnection = true) -> std::optional<DefinitionInfo::SymbolTarget> {
@@ -1289,12 +1306,13 @@ std::optional<DefinitionInfo> ServerDriver::getDefinitionInfoAt(const URI& uri,
                     syntaxes.push_back(std::move(*internalSyntax));
             }
         }
-        auto* designSymbol = symbolAnalysis->getDesignSymbol(*symbol);
+        auto* designSymbol = symbolAnalysis->getDesignSymbol(*symbol, enclosingDefinition);
         return DefinitionInfo::SymbolTarget{
             .syntaxes = std::move(syntaxes),
             .symbol = designSymbol ? designSymbol : symbol,
             .analysis = symbolAnalysis,
             .renderInterfaceConnection = renderInterfaceConnection,
+            .renderInputPortDriver = designSymbol != nullptr,
             .generatedSignalCount = getGeneratedSignalCount(symbol),
             .builtinName = syntaxTarget ? parsing::Token{}
                                         : declTok->withLocation(*symbolAnalysis->getCompilation(),

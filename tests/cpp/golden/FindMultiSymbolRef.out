@@ -74,8 +74,8 @@ module top;
     | ---
     | `input logic [3:0] shared`
     | ---
-    | Driven via port from `leaf u` at [use.sv:14:13](<file:///tests/data/multi_symbol/use.sv#L14,13>)
-    | `input logic [3:0] shared`
+    | Driven via port from `leaf u` at [use.sv:19:12](<file:///tests/data/multi_symbol/use.sv#L19,12>)
+    | `.shared`
 
     bus b();
 
