@@ -1651,6 +1651,20 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
     auto findInterfaceReferencesInDocument = [&](const parsing::ParserMetadata& meta,
                                                  const URI& uri) {
         findModuleReferencesInDocument(meta, uri);
+        // A bare ANSI port type can also name a typedef. Confirm the interface by lookup.
+        for (auto type : meta.namedPortTypes) {
+            if (type->identifier.valueText() != targetName)
+                continue;
+            auto use = toOriginalLocation(type->identifier.range(), sm);
+            auto info = getDefinitionInfoAt(use.uri, use.range.start);
+            if (info && std::ranges::any_of(info->targets, [](const DefinitionInfo::Target& entry) {
+                    auto* target = std::get_if<DefinitionInfo::SymbolTarget>(&entry);
+                    return target && target->symbol->kind == ast::SymbolKind::Definition &&
+                           target->symbol->as<ast::DefinitionSymbol>().definitionKind ==
+                               ast::DefinitionKind::Interface;
+                }))
+                references.push_back(std::move(use));
+        }
         auto portVisitor = syntax::makeSyntaxVisitor(
             [&](auto&, const syntax::InterfacePortHeaderSyntax& port) {
                 if (port.nameOrKeyword.valueText() == targetName)
