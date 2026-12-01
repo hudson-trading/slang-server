@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/format__Config",
+  "$defs": {
+    "format__AlignConfig": {
+      "type": "object",
+      "properties": {
+        "paddingLimit": {
+          "description": "Alignment padding threshold in spaces. Split a group when adding a row would require this many or more spaces of padding; do not apply padding at or above the threshold. null disables the limit",
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statementGapLines": {
+          "type": "integer",
+          "description": "Number of existing separator lines required to split an alignment group of assignment statements or standalone variable, net, and parameter declarations. Empty lines count once; a standalone N-line comment region counts N-1. Does not insert lines; values below 1 use 1."
+        },
+        "listGapLines": {
+          "type": "integer",
+          "description": "Number of existing separator lines required to split an alignment group of ports, parameter ports, connections, case items, struct fields, assignment-pattern fields, and other non-statement rows. Empty lines count once; a standalone N-line comment region counts N-1. Does not insert lines; values below 1 use 1."
+        }
+      },
+      "required": []
+    },
+    "format__Config": {
+      "type": "object",
+      "properties": {
+        "indentWidth": {
+          "type": "integer",
+          "description": "Number of spaces per indentation level (0-64)"
+        },
+        "columnLimit": {
+          "type": "integer",
+          "description": "Column limit for line wrapping (0 = no limit, maximum 1000000)"
+        },
+        "spacesBeforeTrailingComment": {
+          "type": "integer",
+          "description": "Number of spaces before trailing comments (0-256)"
+        },
+        "maxSyntaxDepth": {
+          "type": "integer",
+          "description": "Maximum syntax tree depth and parser recursion budget (must be positive). Files exceeding the limit are skipped unchanged, even with --force. Raising this limit increases stack usage and can cause stack overflow"
+        },
+        "alignment": {
+          "$ref": "#/$defs/format__AlignConfig",
+          "description": "Alignment padding and group separation"
+        },
+        "excludeDirectoryNames": {
+          "type": "array",
+          "description": "Exact directory names to skip during recursive file collection, at any depth. These are names, not paths or glob patterns. Explicit file and directory arguments are still processed",
+          "items": {
+            "type": "string"
+          }
+        },
+        "projectPaths": {
+          "type": "array",
+          "description": "File or directory paths relative to the project root containing .slang/. When that root is targeted, collect files only from these paths; an empty list collects the whole tree. Ignored for explicit file or subdirectory targets, with --config or --config-json, or when configuration is found only via the current-directory fallback. Missing paths produce a warning",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": []
+    }
+  }
+}

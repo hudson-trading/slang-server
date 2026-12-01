@@ -67,6 +67,12 @@
           ".slang/local/server.json"
         ],
         "url": "./resources/config.schema.json"
+      },
+      {
+        "fileMatch": [
+          ".slang/format.json"
+        ],
+        "url": "./resources/format.schema.json"
       }
     ],
     "languages": [

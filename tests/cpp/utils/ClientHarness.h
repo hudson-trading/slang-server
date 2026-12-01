@@ -10,6 +10,7 @@
 #include "catch2/catch_test_macros.hpp"
 #include "lsp/LspTypeExtensions.h"
 #include <algorithm>
+#include <set>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -39,7 +40,18 @@ public:
 
     void setConfig(const Config&) override {}
 
-    std::monostate getClientRegisterCapability(const lsp::RegistrationParams&) override {
+    /// Methods currently registered through dynamic capability registration.
+    std::set<std::string> registeredMethods;
+
+    std::monostate getClientRegisterCapability(const lsp::RegistrationParams& params) override {
+        for (const auto& registration : params.registrations)
+            registeredMethods.insert(registration.method);
+        return std::monostate{};
+    }
+
+    std::monostate getClientUnregisterCapability(const lsp::UnregistrationParams& params) override {
+        for (const auto& unregistration : params.unregisterations)
+            registeredMethods.erase(unregistration.method);
         return std::monostate{};
     }
 

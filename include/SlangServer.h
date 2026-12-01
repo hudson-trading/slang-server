@@ -83,6 +83,26 @@ protected:
     /// Workspace file patterns and their batch handlers, in dispatch order.
     lsp::FileWatchers m_fileWatchers;
 
+    /// A formatter with its command and scope policy resolved at config load.
+    struct DocumentFormatter {
+        /// Settings for selecting and running the formatter.
+        Config::Formatter config;
+        /// Expanded command arguments, or the error to report when the entry is selected.
+        rfl::Result<std::vector<std::string>> arguments;
+        /// Whether the document must be in the nearest slang-format project scope.
+        bool useSlangFormatScope;
+    };
+
+    /// Configured formatters in selection order.
+    std::vector<DocumentFormatter> m_formatters;
+
+    /// Whether document formatting is registered with the client; unset until the client is
+    /// initialized or when it does not support dynamic registration.
+    std::optional<bool> m_formattingRegistered;
+
+    /// Register or unregister document formatting to match whether formatters are configured.
+    void updateFormattingRegistration();
+
     /// Pair each watched-file pattern with its handler.
     void registerFileWatchers();
 
@@ -259,6 +279,10 @@ public:
 
     std::optional<std::vector<lsp::InlayHint>> getDocInlayHint(
         const lsp::InlayHintParams&) override;
+
+    /// Format a document with the first configured external formatter that covers it.
+    std::optional<std::vector<lsp::TextEdit>> getDocFormatting(
+        const lsp::DocumentFormattingParams&, lsp::RequestContext ctx = {}) override;
 
     std::optional<std::vector<lsp::Location>> getDocReferences(
         const lsp::ReferenceParams&, lsp::RequestContext ctx = {}) override;

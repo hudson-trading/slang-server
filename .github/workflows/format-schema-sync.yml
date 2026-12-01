@@ -1,0 +1,65 @@
+name: Formatter Config Schema Sync
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'slang-format tag or branch to copy the schema from (default: latest release)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  FORMATTER_REPO: hudson-trading/slang-format
+  SCHEMA_PATH: clients/vscode/resources/format.schema.json
+  BRANCH: format-schema-sync
+
+jobs:
+  sync:
+    if: github.repository == 'hudson-trading/slang-server'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Fetch the formatter config schema
+        id: schema
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
+        run: |
+          if [ -z "$REF" ]; then
+            REF=$(gh api "repos/$FORMATTER_REPO/releases/latest" --jq .tag_name)
+          fi
+          gh api "repos/$FORMATTER_REPO/contents/schemas/format.schema.json?ref=$REF" \
+            -H "Accept: application/vnd.github.raw" > "$SCHEMA_PATH"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+      - name: Open a pull request if the schema changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ steps.schema.outputs.ref }}
+        run: |
+          if git diff --quiet -- "$SCHEMA_PATH"; then
+            echo "Schema already matches $FORMATTER_REPO at $REF"
+            exit 0
+          fi
+          TITLE="Vscode: Update formatter config schema to $REF"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -m "$TITLE" -- "$SCHEMA_PATH"
+          git push --force origin "$BRANCH"
+          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --head "$BRANCH" --base main --title "$TITLE" \
+              --body "Copies \`schemas/format.schema.json\` from $FORMATTER_REPO at \`$REF\`."
+          else
+            gh pr edit "$BRANCH" --title "$TITLE"
+          fi
