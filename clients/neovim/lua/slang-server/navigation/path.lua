@@ -49,11 +49,12 @@ function M.split(path)
    return parts
 end
 
----@param children slang-server.navigation.TreeNode[]
+---@generic T: { instName: string, path: string }
+---@param children T[]
 ---@param parts string[]
 ---@param index integer
 ---@param last_path string?
----@return slang-server.navigation.TreeNode?, integer
+---@return T?, integer
 function M.resolve_child(children, parts, index, last_path)
    local part = parts[index]
    if not part then

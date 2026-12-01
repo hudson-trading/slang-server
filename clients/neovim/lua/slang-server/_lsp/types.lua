@@ -24,23 +24,12 @@
 ---@field instName string
 ---@field instLoc slang-server.ScopedRange
 
----@class slang-server.lsp.Var : slang-server.lsp.Item
----@field type string
-
----@class slang-server.lsp.Param : slang-server.lsp.Var
----@field value string
-
----@class slang-server.lsp.Scope : slang-server.lsp.Item
+---@class slang-server.lsp.Node : slang-server.lsp.Item
 ---@field type string?
----@field children slang-server.lsp.Item[]
-
----@class slang-server.lsp.Instance : slang-server.lsp.Item
----@field declName string
----@field declLoc slang-server.ScopedRange
-
----@class slang-server.lsp.FilledInstance : slang-server.lsp.Scope, slang-server.lsp.Instance
-
----@alias slang-server.lsp.Node slang-server.lsp.Item | slang-server.lsp.Var | slang-server.lsp.Scope | slang-server.lsp.FilledInstance
+---@field value string?
+---@field children slang-server.lsp.Node[]?
+---@field declName string?
+---@field declLoc slang-server.ScopedRange?
 
 ---@class slang-server.lsp.QualifiedInstance
 ---@field instPath string

@@ -117,16 +117,15 @@
 ---@field path string
 ---@field _uid string
 ---@field _populated boolean
+---@field _expandable boolean
+---@field _scope_request table? Pending lazy-open request, if any
 ---@field kind slang-server.SlangKind
 ---@field instName string
 ---@field instLoc slang-server.ScopedRange
 ---@field type string?
 ---@field value string?
----@field children slang-server.navigation.TreeNode[]?
 ---@field declName string?
 ---@field declLoc slang-server.ScopedRange?
----@field __children slang-server.navigation.TreeNode[]?
----@field _child_ids string[]?
 
 ---@class slang-server.navigation.MessageNode: NuiTree.Node
 ---@field text string

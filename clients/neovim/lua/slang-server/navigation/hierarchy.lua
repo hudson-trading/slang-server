@@ -43,15 +43,15 @@ local function prepare_node(node, parent_node)
       local expander = " "
 
       if expandable_kinds[node.kind] then
-         if node.children and not node:is_expanded() then
+         if node._expandable and not node:is_expanded() then
             expander = ""
          else
             expander = ""
          end
       elseif node.kind == "Port" then
-         if string.find(node.type, "^input") then
+         if (node.type or ""):find("^input") then
             decoration = decoration.input
-         elseif string.find(node.type, "^output") then
+         elseif (node.type or ""):find("^output") then
             decoration = decoration.output
          else
             decoration = decoration.inout
@@ -60,9 +60,10 @@ local function prepare_node(node, parent_node)
 
       local box = " "
       if parent_node then
-         local last_node = M.state.tree:get_node(parent_node:get_child_ids()[#parent_node:get_child_ids()])
-         if last_node then
-            box = node:get_id() == last_node:get_id() and " └╴" or " ├╴"
+         -- Looking up a row while NUI is rendering can cache an incomplete layout.
+         local ids = parent_node:get_child_ids()
+         if #ids > 0 then
+            box = node:get_id() == ids[#ids] and " └╴" or " ├╴"
          end
       end
 
@@ -85,42 +86,276 @@ local function prepare_node(node, parent_node)
    return line
 end
 
--- Convert LSP nodes to TreeNodes
----@param nodes slang-server.lsp.Node[]
----@param parent_node slang-server.navigation.TreeNode?
----@return slang-server.navigation.TreeNode[]
-local function parse_nodes(nodes, parent_node)
-   local nui_nodes = {}
-   for _, node in ipairs(nodes) do
-      local treeNode = {}
+---@class slang-server.navigation.HierarchyEntry
+---@field path string
+---@field kind slang-server.SlangKind
+---@field instName string
+---@field wire slang-server.lsp.Node
 
-      treeNode.path = hierarchy_path.join(
-         parent_node and parent_node.path or "",
-         node.instName,
-         parent_node and parent_node.kind or nil
-      )
-      treeNode._uid = treeNode.path
+---@class slang-server.navigation.HierarchyEdit
+---@field node slang-server.navigation.TreeNode
+---@field wire slang-server.lsp.Node
+---@field supplied boolean
+---@field expand boolean
 
-      if node.children then
-         treeNode._populated = #node.children > 0
-      else
-         treeNode._populated = false
-      end
+---@class slang-server.navigation.HierarchyPlan
+---@field tree NuiTree
+---@field scopes table<string, slang-server.navigation.HierarchyEntry[]>
+---@field expand boolean
+---@field visited table<string, boolean>
+---@field replacements { parent: string?, nodes: NuiTree.Node[] }[]
+---@field updates slang-server.navigation.HierarchyEdit[]
 
-      treeNode = vim.tbl_deep_extend("error", treeNode, node)
-
-      ---@cast treeNode slang-server.navigation.TreeNode
-
-      nui_nodes[#nui_nodes + 1] = ui.NuiTree.Node(treeNode, parse_nodes(treeNode.children or {}, treeNode))
+---@param children slang-server.lsp.Node[]
+---@param parent { path: string, kind: slang-server.SlangKind }?
+---@return slang-server.navigation.HierarchyEntry[]
+local function read_children(children, parent)
+   if not vim.islist(children) then
+      error("expected a list of hierarchy entries", 0)
    end
-
-   return nui_nodes
+   local entries = {}
+   local parent_path = parent and parent.path or ""
+   local parent_kind = parent and parent.kind
+   for i, entry in ipairs(children) do
+      if type(entry) ~= "table" or type(entry.instName) ~= "string" or entry.instName == "" then
+         error("invalid hierarchy name", 0)
+      end
+      if type(entry.kind) ~= "string" then
+         error("invalid hierarchy kind", 0)
+      end
+      entries[i] = {
+         instName = entry.instName,
+         path = hierarchy_path.join(parent_path, entry.instName, parent_kind),
+         kind = entry.kind,
+         wire = entry,
+      }
+   end
+   return entries
 end
 
----@param node NuiTree.Node
+---@param node { kind: slang-server.SlangKind, declName: string? }
+---@return string?
+local function declaration_identity(node)
+   local name = node.declName
+   if node.kind == "InstanceArray" and name then
+      -- The server appends the current bounds to the array's display label.
+      return name:match("^(.*)%[[^%[%]]+%]$") or name
+   end
+   return name
+end
+
+---@param old slang-server.navigation.HierNode
+---@param entry slang-server.navigation.HierarchyEntry
+---@return boolean
+local function matches_node_identity(old, entry)
+   if old._uid ~= entry.path then
+      return false
+   end
+   ---@cast old slang-server.navigation.TreeNode
+   return old.kind == entry.kind and declaration_identity(old) == declaration_identity(entry.wire)
+end
+
+---@param entry slang-server.navigation.HierarchyEntry
+---@param nested boolean
+---@return slang-server.navigation.HierarchyEntry[]?
+local function inline_children(entry, nested)
+   local children = entry.wire.children
+   if children == nil then
+      return nil
+   end
+   -- Root instances are filled. Empty lists on packages and nested instances
+   -- can be lazy placeholders; scope and array lists are authoritative.
+   if type(children) == "table" and next(children) == nil
+      and (entry.kind == "Package" or (entry.kind == "Instance" and nested))
+   then
+      return nil
+   end
+   return read_children(children, entry)
+end
+
+---@param old slang-server.navigation.HierNode[]
+---@param entries slang-server.navigation.HierarchyEntry[]
+---@return boolean
+local function can_reuse_child_list(old, entries)
+   if #old ~= #entries then
+      return false
+   end
+   for i, entry in ipairs(entries) do
+      if not matches_node_identity(old[i], entry) then
+         return false
+      end
+   end
+   return true
+end
+
+---@param plan slang-server.navigation.HierarchyPlan
+---@param id string
+---@param parent string?
+---@param replace boolean
+local function check_path(plan, id, parent, replace)
+   if plan.visited[id] then
+      error("duplicate hierarchy path: " .. id, 0)
+   end
+   plan.visited[id] = true
+   if replace then
+      local live = plan.tree:get_node(id)
+      if live and live:get_parent_id() ~= parent then
+         error("conflicting hierarchy path: " .. id, 0)
+      end
+   end
+end
+
+---@param node slang-server.navigation.TreeNode
+---@param wire slang-server.lsp.Node
+local function copy_metadata(node, wire)
+   node.instLoc = wire.instLoc
+   node.declLoc = wire.declLoc
+   node.type = wire.type
+   node.declName = wire.declName
+   node.value = wire.value
+   node._expandable = wire.children ~= nil
+end
+
+---@param id string
+---@param entry slang-server.navigation.HierarchyEntry?
+---@param previous slang-server.navigation.HierNode?
+---@param children NuiTree.Node[]
+---@param supplied boolean
+---@param expand boolean
+---@return NuiTree.Node
+local function new_node(id, entry, previous, children, supplied, expand)
+   if not entry and previous and not previous.path then
+      ---@cast previous slang-server.navigation.MessageNode
+      return ui.NuiTree.Node({ _uid = id, text = previous.text })
+   end
+   ---@cast previous slang-server.navigation.TreeNode?
+   local wire = entry and entry.wire or previous
+   ---@cast wire slang-server.lsp.Node
+   local data = {
+      _uid = id,
+      path = id,
+      kind = wire.kind,
+      instName = wire.instName,
+      _populated = supplied or (previous and previous._populated) or false,
+      _scope_request = not supplied and previous and previous._scope_request or nil,
+   }
+   ---@cast data slang-server.navigation.TreeNode
+   copy_metadata(data, wire)
+   if not entry and previous then
+      data._expandable = previous._expandable
+   end
+   local node = ui.NuiTree.Node(data, children)
+   if expand or (previous and previous:is_expanded()) then
+      node:expand()
+   end
+   return node
+end
+
+---@param plan slang-server.navigation.HierarchyPlan
+---@param parent_id string?
+---@param has_old boolean
+---@param entries slang-server.navigation.HierarchyEntry[]?
+---@param clone boolean
+---@return NuiTree.Node[]
+local function reconcile(plan, parent_id, has_old, entries, clone)
+   ---@type slang-server.navigation.HierNode[]
+   local old = has_old and plan.tree:get_nodes(parent_id) or {}
+   local replace = clone or (entries ~= nil and not can_reuse_child_list(old, entries))
+   local by_id, nodes = {}, {}
+   if replace and entries then
+      for _, node in ipairs(old) do
+         by_id[node._uid] = node
+      end
+   end
+   for i = 1, #(entries or old) do
+      local entry = entries and entries[i]
+      local id = entry and entry.path or old[i]._uid
+      check_path(plan, id, parent_id, replace)
+      ---@type slang-server.navigation.HierNode?
+      local previous = old[i]
+      if replace and entry then
+         previous = by_id[id]
+         if previous and not matches_node_identity(previous, entry) then
+            previous = nil
+         end
+      end
+      local explicit = plan.scopes[id]
+      local supplied = explicit or (entry and inline_children(entry, parent_id ~= nil))
+      local expand = explicit ~= nil and plan.expand
+      local children = {}
+      if supplied or (replace and previous and previous.path) then
+         children = reconcile(plan, id, previous ~= nil, supplied, replace)
+      end
+      if replace then
+         nodes[i] = new_node(id, entry, previous, children, supplied ~= nil, expand)
+      elseif entry then
+         ---@cast previous slang-server.navigation.TreeNode
+         plan.updates[#plan.updates + 1] = { node = previous, wire = entry.wire, supplied = supplied ~= nil, expand = expand }
+      end
+   end
+   if replace and not clone then
+      plan.replacements[#plan.replacements + 1] = { parent = parent_id, nodes = nodes }
+   end
+   return nodes
+end
+
+-- Plan before mutating NUI so an invalid reply leaves the old tree intact.
+---@param tree NuiTree
+---@param parent slang-server.navigation.TreeNode?
+---@param children slang-server.navigation.HierarchyEntry[]
+---@param scopes table<string, slang-server.navigation.HierarchyEntry[]>
+---@param expand boolean
+---@return slang-server.navigation.HierarchyPlan
+local function plan_update(tree, parent, children, scopes, expand)
+   local plan = { tree = tree, scopes = scopes, expand = expand, visited = {}, replacements = {}, updates = {} }
+   reconcile(plan, parent and parent:get_id(), true, children, false)
+   return plan
+end
+
+---@param plan slang-server.navigation.HierarchyPlan
+local function apply_update(plan)
+   local tree = plan.tree
+   local layout, labels = #plan.replacements > 0, false
+   for _, replacement in ipairs(plan.replacements) do
+      tree:set_nodes(replacement.nodes, replacement.parent)
+   end
+   -- Expand ancestors first: NUI only queues a row update for visible nodes.
+   for i = #plan.updates, 1, -1 do
+      local update = plan.updates[i]
+      local node, wire = update.node, update.wire
+      labels = labels or node.type ~= wire.type or node.declName ~= wire.declName
+         or node._expandable ~= (wire.children ~= nil)
+      copy_metadata(node, wire)
+      if update.supplied then
+         node._populated = true
+         node._scope_request = nil
+      end
+      if update.expand and node:expand() then
+         layout = true
+      end
+   end
+   if layout then
+      tree:render()
+   end
+   -- NUI may render only the replaced region. Label edits outside it need
+   -- another pass after the pending layout changes are flushed.
+   if labels then
+      tree:render()
+   end
+end
+
+---@param reason any
+local function invalid_reply(reason)
+   vim.notify("Invalid Slang hierarchy reply: " .. tostring(reason), vim.log.levels.WARN)
+end
+
+---@param id string
 ---@param take_focus boolean?
-local function select_tree(node, take_focus)
-   local _, start_linenr = M.state.tree:get_node(node:get_id())
+local function select_tree(id, take_focus)
+   local _, start_linenr = M.state.tree:get_node(id)
+   if not start_linenr then
+      return
+   end
    vim.api.nvim_win_set_cursor(M.state.split.winid, { start_linenr, 0 })
    vim.api.nvim_win_call(M.state.split.winid, function()
       vim.cmd("normal! zz")
@@ -130,43 +365,95 @@ local function select_tree(node, take_focus)
    end
 end
 
+---@param tree NuiTree
+---@param generation integer
+---@return boolean
+local function active_tree(tree, generation)
+   return M.state.tree == tree and require("slang-server.navigation").session_active(M.state, generation)
+end
+
+---@param tree NuiTree
+---@param generation integer
+---@param id string
+---@param request table
+---@return slang-server.navigation.TreeNode?
+local function take_pending_node(tree, generation, id, request)
+   if not active_tree(tree, generation) then
+      return
+   end
+   local node = tree:get_node(id)
+   ---@cast node slang-server.navigation.TreeNode?
+   if node and node._scope_request == request then
+      node._scope_request = nil
+      return node
+   end
+end
+
+---@param tree NuiTree
+---@param node slang-server.navigation.TreeNode
+local function clear_loading(tree, node)
+   tree:set_nodes({}, node:get_id())
+   node:collapse()
+   tree:render()
+end
+
+---@param tree NuiTree
+---@param node slang-server.navigation.TreeNode
+---@param reply slang-server.lsp.Node[]
+local function plan_loaded_scope(tree, node, reply)
+   return plan_update(tree, node, read_children(reply, node), {}, false)
+end
+
+---@param tree NuiTree
+---@param node slang-server.navigation.TreeNode
+---@param reply slang-server.lsp.Node[]
+local function finish_loading(tree, node, reply)
+   local ok, plan = pcall(plan_loaded_scope, tree, node, reply)
+   if not ok then
+      invalid_reply(plan)
+      clear_loading(tree, node)
+      return
+   end
+   node._populated = true
+   apply_update(plan)
+end
+
 ---@param node slang-server.navigation.TreeNode
 local function lazy_open(node)
-   local navigation = require("slang-server.navigation")
-   local generation = M.state.generation
    local tree = M.state.tree
-
-   -- Don't reload if the node is already populated
+   if not tree then
+      return
+   end
    if node._populated then
       node:expand()
-      M.state.tree:render()
-   else
-      navigation.message(M.state.tree, "Loading scope...", { parent = node, hl = hl.HIER_SUBTLE })
-
-      local source = navigation.state.sv_buf
-      if not source then
-         vim.notify("No SV buffer", vim.log.levels.ERROR)
-         return
-      end
-
-      client.getScope(source.bufnr, {
-         on_success = function(resp)
-            if not navigation.session_active(M.state, generation) or M.state.tree ~= tree then
-               return
-            end
-            local children = parse_nodes(resp, node)
-            M.state.tree:set_nodes(children, node:get_id())
-            node._populated = true
-            node:expand()
-            M.state.tree:render()
-         end,
-         on_failure = function(message)
-            if navigation.session_active(M.state, generation) and M.state.tree == tree then
-               handlers.defaultOnFailure(message)
-            end
-         end,
-      }, { hierPath = node.path })
+      tree:render()
+      return
    end
+   local navigation = require("slang-server.navigation")
+   local source = navigation.state.sv_buf
+   if not source then
+      vim.notify("No SV buffer", vim.log.levels.ERROR)
+      return
+   end
+
+   navigation.message(tree, "Loading scope...", { parent = node, hl = hl.HIER_SUBTLE })
+   local request, id, generation = {}, node:get_id(), M.state.generation
+   node._scope_request = request
+   client.getScope(source.bufnr, {
+      on_success = function(reply)
+         local current = take_pending_node(tree, generation, id, request)
+         if current then
+            finish_loading(tree, current, reply)
+         end
+      end,
+      on_failure = function(message)
+         local current = take_pending_node(tree, generation, id, request)
+         if current then
+            clear_loading(tree, current)
+            handlers.defaultOnFailure(message)
+         end
+      end,
+   }, { hierPath = node.path })
 end
 
 ---@param split NuiSplit
@@ -264,75 +551,73 @@ local function map_keys(split, tree)
    navigation.map_keys(split, tree, mappings)
 end
 
----@param parent slang-server.navigation.TreeNode?
----@return slang-server.navigation.TreeNode[]
-local function get_children(parent)
-   if not parent then
-      return M.state.tree:get_nodes()
-   end
-
-   local children = {}
-   for _, id in ipairs(parent:get_child_ids()) do
-      local child = M.state.tree:get_node(id)
-      if child then
-         children[#children + 1] = child
-      end
-   end
-   return children
-end
-
----@param node slang-server.navigation.TreeNode
----@return slang-server.navigation.TreeNode
-local function preserve_subtree(node)
-   local children = get_children(node)
-   for index, child in ipairs(children) do
-      children[index] = preserve_subtree(child)
-   end
-   node.__children = children
-   node._child_ids = nil
-   return node
-end
-
----@param parent slang-server.navigation.TreeNode?
----@param nodes slang-server.lsp.Node[]
----@return slang-server.navigation.TreeNode[]
-local function refresh_children(parent, nodes)
-   local existing = {}
-   for _, child in ipairs(get_children(parent)) do
-      if child.instName then
-         existing[child.instName] = child
-      end
-   end
-
-   local refreshed = {}
-   for _, node in ipairs(nodes) do
-      local child = existing[node.instName]
-      if child then
-         for key, value in pairs(node) do
-            if key ~= "children" then
-               child[key] = value
-            end
-         end
-         preserve_subtree(child)
-         refreshed[#refreshed + 1] = child
-      else
-         refreshed[#refreshed + 1] = parse_nodes({ node }, parent)[1]
-      end
-   end
-
-   if parent then
-      M.state.tree:set_nodes(refreshed, parent:get_id())
-      parent._populated = true
-      parent:expand()
-   else
-      M.state.tree:set_nodes(refreshed)
-   end
-   return refreshed
-end
-
 ---@class slang-server.navigation.RevealOptions
 ---@field focus boolean?
 ---@field select boolean?
+
+---@param tree NuiTree
+---@param scopes slang-server.lsp.ScopeStep[]
+---@param parts string[]
+---@return slang-server.navigation.HierarchyPlan? plan
+---@return slang-server.navigation.HierarchyEntry? selected
+---@return integer index
+local function plan_reveal(tree, scopes, parts)
+   if not vim.islist(scopes) then
+      error("expected a list of hierarchy scopes", 0)
+   end
+   local root, selected, index = nil, nil, 1
+   local steps = {}
+   for _, step in ipairs(scopes) do
+      if not root and step.path ~= "" then
+         error("missing root hierarchy scope", 0)
+      end
+      local children = read_children(step.children, selected)
+      if selected then
+         steps[selected.path] = children
+      else
+         root = children
+      end
+      if index > #parts then
+         break
+      end
+      local child, resolved_index = hierarchy_path.resolve_child(children, parts, index, selected and selected.path)
+      if not child then
+         break
+      end
+      selected, index = child, resolved_index + 1
+   end
+   return root and plan_update(tree, nil, root, steps, true), selected, index
+end
+
+---@param tree NuiTree
+---@param path string
+---@param opts slang-server.navigation.RevealOptions
+---@param scopes slang-server.lsp.ScopeStep[]
+local function finish_reveal(tree, path, opts, scopes)
+   local parts = hierarchy_path.split(path)
+   local ok, plan, selected, index = pcall(plan_reveal, tree, scopes, parts)
+   if not ok then
+      invalid_reply(plan)
+      return
+   end
+   if plan then
+      apply_update(plan)
+   end
+   if index and index <= #parts then
+      vim.notify(
+         string.format(
+            "Could not resolve hierarchy path '%s' at '%s' (last resolved: '%s')",
+            path,
+            parts[index],
+            selected and selected.path or "root"
+         ),
+         vim.log.levels.WARN
+      )
+   end
+   if (opts.select or opts.focus) and selected then
+      select_tree(selected.path, opts.focus)
+   end
+end
 
 ---Reveal a hierarchy path without opening its source location.
 ---@param path string
@@ -354,71 +639,17 @@ function M.reveal(path, opts)
    reveal_generation = reveal_generation + 1
    local request_generation = reveal_generation
 
-   local function active()
-      return reveal_generation == request_generation
-         and navigation.session_active(M.state, generation)
-         and M.state.tree == tree
-   end
-
    if #tree:get_nodes() == 0 then
       navigation.message(tree, "Loading hierarchy...", { hl = hl.HIER_SUBTLE })
    end
    client.getScopes(source.bufnr, {
       on_success = function(scopes)
-         if not active() then
-            return
-         end
-
-         local parts = hierarchy_path.split(path)
-         local current
-         local last_resolved
-         local index = 1
-
-         while index <= #parts do
-            local step = scopes[index]
-            if not step then
-               break
-            end
-            local children = refresh_children(current, step.children)
-            local child, resolved_index = hierarchy_path.resolve_child(
-               children,
-               parts,
-               index,
-               last_resolved and last_resolved.path or nil
-            )
-            if not child then
-               break
-            end
-            last_resolved = child
-            current = child
-            index = resolved_index + 1
-         end
-
-         local final_step = scopes[index]
-         if last_resolved and index > #parts and final_step then
-            refresh_children(last_resolved, final_step.children)
-         elseif #parts == 0 and scopes[1] then
-            refresh_children(nil, scopes[1].children)
-         end
-
-         tree:render()
-         if index <= #parts then
-            vim.notify(
-               string.format(
-                  "Could not resolve hierarchy path '%s' at '%s' (last resolved: '%s')",
-                  path,
-                  parts[index],
-                  last_resolved and last_resolved.path or "root"
-               ),
-               vim.log.levels.WARN
-            )
-         end
-         if (opts.select or opts.focus) and last_resolved then
-            select_tree(last_resolved, opts.focus)
+         if reveal_generation == request_generation and active_tree(tree, generation) then
+            finish_reveal(tree, path, opts, scopes)
          end
       end,
       on_failure = function(message)
-         if active() then
+         if reveal_generation == request_generation and active_tree(tree, generation) then
             handlers.defaultOnFailure(message)
          end
       end,
