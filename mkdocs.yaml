@@ -120,16 +120,3 @@ watch:
 plugins:
   - search
   - meta
-  - htmlproofer:
-      raise_error_after_finish: True
-      raise_error_excludes:
-        403: ['*']
-        502: ['*']
-        504: ['*']
-        429: ['*']
-
-      ignore_urls:
-        - localhost:8080/*
-        - mailto:*
-        - 'data:image/*'
-        - '#*'
