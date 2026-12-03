@@ -920,6 +920,8 @@ bool SlangServer::loadConfig(const Config& config, bool forceIndexing, bool requ
     m_topFile.reset();
     m_configReloadPending = false;
     m_driver->diagClient->pushDiags();
+    // Index with the configured defines, so that an include they enable gives its file a context
+    m_indexer.setParseOptions(m_driver->options);
 
     if (!m_config.indexGlobs.get().empty() || !m_config.excludeDirs.get().empty()) {
         // Deprecated config globs
