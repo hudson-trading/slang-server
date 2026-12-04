@@ -648,6 +648,15 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#formatters" class="md-nav__link">
+    <span class="md-ellipsis">
+      formatters
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#hovers" class="md-nav__link">
     <span class="md-ellipsis">
       hovers
@@ -1330,6 +1339,15 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#formatters" class="md-nav__link">
+    <span class="md-ellipsis">
+      formatters
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#hovers" class="md-nav__link">
     <span class="md-ellipsis">
       hovers
@@ -1607,6 +1625,22 @@ for example <code>"${BUILD_ROOT}/compile.f"</code>.</p>
 <p><strong>Type:</strong> <code>string</code></p>
 <p>Waveform viewer command where <code>{}</code> will be replaced with the WCP port.</p>
 <p><strong>Example:</strong> <code>"surfer --wcp-initiate {}"</code></p>
+</dd>
+</dl>
+<hr />
+<h3 id="formatters"><code>formatters</code><a class="headerlink" href="#formatters" title="Permanent link">&para;</a></h3>
+<dl>
+<dd>
+<p><strong>Type:</strong> <code>Formatter[]</code></p>
+<p>External formatters used for document formatting. See <a href="../../features/formatting/">Formatting</a>.</p>
+<div class="language-typescript highlight"><pre><span></span><code><span class="kd">interface</span><span class="w"> </span><span class="nx">Formatter</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">command</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w">         </span><span class="c1">// run without a shell; {file} is the document path</span>
+<span class="w">  </span><span class="nx">dirs?</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">[]</span><span class="w">         </span><span class="c1">// directories to format; whole workspace if omitted</span>
+<span class="w">  </span><span class="nx">excludeDirs?</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">[]</span><span class="w">  </span><span class="c1">// directories to leave unformatted</span>
+<span class="w">  </span><span class="nx">useSlangFormatScope?</span><span class="o">:</span><span class="w"> </span><span class="kt">boolean</span><span class="w">  </span><span class="c1">// defaults on for slang-format with automatic config discovery</span>
+<span class="w">  </span><span class="nx">timeout?</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="w">        </span><span class="c1">// milliseconds, default: 2000, 0 disables</span>
+<span class="p">}</span>
+</code></pre></div>
 </dd>
 </dl>
 <hr />

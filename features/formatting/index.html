@@ -679,6 +679,19 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    Formatting
+    
+  </span>
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="./" class="md-nav__link md-nav__link--active">
         
   
@@ -690,6 +703,54 @@
   
 
       </a>
+      
+        
+
+  
+
+<nav class="md-nav md-nav--secondary" aria-label="Page contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Page contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#slang-format" class="md-nav__link">
+    <span class="md-ellipsis">
+      slang-format
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#format-on-save" class="md-nav__link">
+    <span class="md-ellipsis">
+      Format on save
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#vscode-settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      VSCode settings
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -988,6 +1049,41 @@
     
   
   
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Page contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#slang-format" class="md-nav__link">
+    <span class="md-ellipsis">
+      slang-format
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#format-on-save" class="md-nav__link">
+    <span class="md-ellipsis">
+      Format on save
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#vscode-settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      VSCode settings
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
 </nav>
                   </div>
                 </div>
@@ -1006,8 +1102,45 @@
 
 
 <h1 id="formatting">Formatting<a class="headerlink" href="#formatting" title="Permanent link">&para;</a></h1>
-<p><code>slang-server</code> will eventually ship with its own formatter. Until then, VSCode users can configure external formatters via the vscode settings.</p>
+<p><code>slang-server</code> formats documents by running an external formatter, configured in <code>.slang/server.json</code>. This works in any editor.</p>
 <p>For Example:
+<div class="language-json highlight"><pre><span></span><code><span class="nt">&quot;formatters&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">&quot;command&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;/path/to/formatter --flagfile=path/to/flags.txt --column_limit 100 -&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">&quot;dirs&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">            </span><span class="s2">&quot;path/to/project1&quot;</span><span class="p">,</span>
+<span class="w">            </span><span class="s2">&quot;path/to/project2&quot;</span>
+<span class="w">        </span><span class="p">],</span>
+<span class="w">        </span><span class="nt">&quot;excludeDirs&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;path/to/project1/generated&quot;</span><span class="p">],</span>
+<span class="w">        </span><span class="nt">&quot;timeout&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">5000</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="p">]</span>
+</code></pre></div></p>
+<ul>
+<li><code>command</code> runs without a shell. The document is written to its stdin and the formatted text is read from its stdout. <code>{file}</code> is replaced with the document path, and environment variables are expanded.</li>
+<li><code>dirs</code> are the directories to format, relative to the workspace root. The whole workspace is formatted if omitted.</li>
+<li><code>excludeDirs</code> are directories to leave unformatted. They take precedence over <code>dirs</code>.</li>
+<li><code>timeout</code> is how many milliseconds to wait before stopping the formatter (default <code>2000</code>; <code>0</code> disables the limit).</li>
+</ul>
+<p>A document uses the first entry whose directories contain it. A non-zero exit status or empty output is reported as an error and leaves the document unchanged.</p>
+<h2 id="slang-format">slang-format<a class="headerlink" href="#slang-format" title="Permanent link">&para;</a></h2>
+<p>The server automatically uses the project scope from <code>.slang/format.json</code> when the configured executable is <code>slang-format</code> or <code>slang-format.exe</code>. Pass the document path so the same config is discovered by <a href="https://github.com/hudson-trading/slang-format">slang-format</a>.</p>
+<div class="language-json highlight"><pre><span></span><code><span class="nt">&quot;formatters&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">&quot;command&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;slang-format --assume-filename {file}&quot;</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="p">]</span>
+</code></pre></div>
+<p>Before launching the selected command, the server looks up the nearest <code>.slang/format.json</code> from the document's directory. It returns zero edits for a document outside a nonempty <code>projectPaths</code> list or under a directory named in <code>excludeDirectoryNames</code>. Project paths are files or directories relative to the directory containing <code>.slang/</code>. If no config is found, the server runs the command normally.</p>
+<p>Commands that pass <code>--config</code> or <code>--config-json</code> use their explicit configuration. Set <code>useSlangFormatScope</code> to <code>true</code> to apply the nearest project's scope to a wrapper command, or to <code>false</code> to disable the check for an entry.</p>
+<h2 id="format-on-save">Format on save<a class="headerlink" href="#format-on-save" title="Permanent link">&para;</a></h2>
+<p>To format on save in VSCode, add the following to your user settings:
+<div class="language-json highlight"><pre><span></span><code><span class="nt">&quot;[systemverilog]&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;editor.formatOnSave&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span>
+<span class="p">}</span>
+</code></pre></div></p>
+<h2 id="vscode-settings">VSCode settings<a class="headerlink" href="#vscode-settings" title="Permanent link">&para;</a></h2>
+<p>VSCode users can also configure formatters in the VSCode settings. These run in the extension rather than the server.</p>
 <div class="language-json highlight"><pre><span></span><code><span class="nt">&quot;slang.formatters&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
 <span class="w">        </span><span class="nt">&quot;command&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;/path/to/formatter --flagfile=path/to/flags.txt --column_limit 100 -&quot;</span><span class="p">,</span>
@@ -1019,13 +1152,8 @@
 <span class="w">        </span><span class="nt">&quot;timeout&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">5000</span><span class="p">,</span>
 <span class="w">    </span><span class="p">},</span>
 <span class="p">]</span>
-</code></pre></div></p>
+</code></pre></div>
 <p><code>timeout</code> is how many milliseconds to wait before stopping the formatter (default <code>2000</code>; <code>0</code> disables the limit). The formatter runs in the background, so VSCode stays responsive, and editing the file or cancelling the save stops it.</p>
-<p>To have files in these folders then format on save, add the following to your user settings:
-<div class="language-json highlight"><pre><span></span><code><span class="nt">&quot;[systemverilog]&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">&quot;editor.formatOnSave&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span>
-<span class="p">}</span>
-</code></pre></div></p>
 
 
 
