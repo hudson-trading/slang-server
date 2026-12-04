@@ -21,8 +21,6 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    env:
-      ENABLED_HTMLPROOFER: ${{ vars.ENABLED_HTMLPROOFER || 'False' }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
@@ -36,6 +34,8 @@ jobs:
         run: uv sync --locked --all-extras --dev
 
       - name: Build docs
+        env:
+          ENABLED_HTMLPROOFER: 'false'
         run: uv run mkdocs build
       - name: Deploy to gh-pages
         run: bash scripts/ci/publish-docs.sh site

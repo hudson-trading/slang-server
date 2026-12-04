@@ -121,6 +121,7 @@ plugins:
   - search
   - meta
   - htmlproofer:
+      enabled: !ENV [ENABLED_HTMLPROOFER, true]
       raise_error_after_finish: True
       raise_error_excludes:
         403: ['*']
