@@ -466,12 +466,13 @@ describe("SlangServer", function()
       local original_source_buf = rawget(navigation.state, "sv_buf")
       local original_get_scopes = lsp.getScopes
       local responses = {}
-      local nodes = { {} }
+      local nodes = { { _uid = "__message" } }
       local mutations = 0
       local tree = {
          get_nodes = function()
             return nodes
          end,
+         get_node = function() end,
          set_nodes = function(_, refreshed)
             nodes = refreshed
             mutations = mutations + 1
@@ -714,6 +715,251 @@ describe("SlangServer", function()
       vim.api.nvim_win_is_valid = original_is_valid
       vim.api.nvim_set_current_win = original_set_current
       assert(ok, err)
+   end)
+
+   local function with_hierarchy_replies(test)
+      local hierarchy = require("slang-server.navigation.hierarchy")
+      local lsp = require("slang-server._lsp.client")
+      local original_scopes, original_scope = lsp.getScopes, lsp.getScope
+      local nui_tree = require("slang-server._core.ui").NuiTree
+      local original_node = nui_tree.Node
+      local function instance(name)
+         return { kind = "Instance", instName = name, declName = name, children = {} }
+      end
+      local a, b = instance("a"), instance("b")
+      local members = { { kind = "Param", instName = "width", type = "int", value = "1" } }
+      local other = instance("other")
+      other.children = { { kind = "Port", instName = "clock", type = "input logic" } }
+      local tree_data = { roots = { other, instance("top") }, children = { a, b }, members = members }
+      local ok, err = pcall(function()
+         lsp.getScopes = function(_, handlers, params)
+            handlers.on_success({
+               { path = "", children = tree_data.roots },
+               { path = "top", children = tree_data.children },
+               { path = params.hierPath == "top.b" and "top.b" or "top.a", children = tree_data.members },
+            })
+         end
+         vim.cmd("SlangServer hierarchy top.a")
+         local tree = hierarchy.state.tree
+         local calls = { replace = 0, render = 0 }
+         local set_nodes, render = tree.set_nodes, tree.render
+         tree.set_nodes = function(self, ...)
+            calls.replace = calls.replace + 1
+            return set_nodes(self, ...)
+         end
+         tree.render = function(self, ...)
+            calls.render = calls.render + 1
+            return render(self, ...)
+         end
+         local function selected_id()
+            local row = vim.api.nvim_win_get_cursor(hierarchy.state.split.winid)[1]
+            return tree:get_node(row):get_id()
+         end
+         test(hierarchy, tree, calls, selected_id, function()
+            tree_data.children = { b, a, instance("c") }
+         end, tree_data, function()
+            local count = 0
+            nui_tree.Node = function(...)
+               count = count + 1
+               return original_node(...)
+            end
+            return function() return count end
+         end)
+      end)
+      nui_tree.Node = original_node
+      lsp.getScopes, lsp.getScope = original_scopes, original_scope
+      assert(ok, err)
+   end
+
+   it("Reuses nodes and rendered rows on repeated hierarchy reveals", function()
+      with_hierarchy_replies(function(hierarchy, tree, calls, selected_id, _, data)
+         local a = tree:get_node("top.a")
+         assert.are.same("top.a", selected_id())
+
+         data.members[1].value = "2"
+         hierarchy.reveal("top.a.width", { select = true })
+         assert.are.same("top.a.width", selected_id())
+         assert.are.same("2", tree:get_node("top.a.width").value)
+         assert.is_true(a == tree:get_node("top.a"))
+         assert.are.same({ replace = 0, render = 0 }, calls)
+
+         assert.is_true(a:collapse())
+         tree:render()
+         calls.render = 0
+         hierarchy.reveal("top.a", { select = true })
+         assert.are.same("top.a", selected_id())
+         assert.is_true(a:is_expanded())
+         assert.are.same({ replace = 0, render = 1 }, calls)
+      end)
+   end)
+
+   it("Rebuilds once for changed children and keeps the expanded sibling", function()
+      with_hierarchy_replies(function(hierarchy, tree, calls, selected_id, change_children, data, count_nodes)
+         for i = 1, 64 do
+            data.roots[1].children[i + 1] = { kind = "Logic", instName = "signal" .. i, type = "logic" }
+         end
+         hierarchy.reveal("top.a", { select = true })
+         calls.replace, calls.render = 0, 0
+         local other = tree:get_node("other")
+         local clock = tree:get_node("other.clock")
+         local nodes_created = count_nodes()
+         assert.is_false(other:is_expanded())
+         change_children()
+         hierarchy.reveal("top.b", { select = true })
+         assert.are.same("top.b", selected_id())
+         assert.is_true(tree:get_node("top.a"):is_expanded())
+         assert.is_not_nil(tree:get_node("top.a.width"))
+         assert.is_true(other == tree:get_node("other"))
+         assert.is_true(clock == tree:get_node("other.clock"))
+         assert.are.same({ "b", "a", "c" }, vim.tbl_map(function(node)
+            return node.instName
+         end, tree:get_nodes("top")))
+         assert.are.same({ replace = 1, render = 1 }, calls)
+         assert.are.same(5, nodes_created())
+      end)
+   end)
+
+   it("Refreshes labels in place without replacing nodes", function()
+      with_hierarchy_replies(function(hierarchy, tree, calls, selected_id, _, data, count_nodes)
+         local width = tree:get_node("top.a.width")
+         local nodes_created = count_nodes()
+         data.members[1].type = "longint"
+         hierarchy.reveal("top.a.width", { select = true })
+         local node, row = tree:get_node("top.a.width")
+         assert.is_true(width == node)
+         assert.are.same("top.a.width", selected_id())
+         local line = vim.api.nvim_buf_get_lines(tree.bufnr, row - 1, row, false)[1]
+         assert.is_not_nil(line:find("width longint", 1, true))
+         assert.are.same({ replace = 0, render = 1 }, calls)
+         assert.are.same(0, nodes_created())
+      end)
+   end)
+
+   it("Clears authoritative empty children but preserves a lazy instance's cache", function()
+      with_hierarchy_replies(function(hierarchy, tree, calls, selected_id, _, data)
+         data.roots[1].children = {}
+         hierarchy.reveal("top.b", { select = true })
+         assert.are.same("top.b", selected_id())
+         assert.is_nil(tree:get_node("other.clock"))
+         assert.is_not_nil(tree:get_node("top.a.width"))
+         assert.is_true(tree:get_node("top.a"):is_expanded())
+
+         data.members = {}
+         hierarchy.reveal("top.b", { select = true })
+         assert.is_nil(tree:get_node("top.b.width"))
+         assert.is_true(tree:get_node("top.b")._populated)
+      end)
+   end)
+
+   it("Preserves surviving array indices when the displayed bounds change", function()
+      with_hierarchy_replies(function(hierarchy, tree, calls, selected_id, _, data)
+         local index = { kind = "Instance", instName = "[0]", declName = "child", children = {
+            { kind = "Param", instName = "width", type = "int", value = "1" },
+         } }
+         local removed = { kind = "Instance", instName = "[1]", declName = "child", children = {} }
+         local array = { kind = "InstanceArray", instName = "arr", declName = "child[0:1]", children = { index, removed } }
+         data.children[3] = array
+         hierarchy.reveal("top.a", { select = true })
+         local old_array = tree:get_node("top.arr")
+         old_array:expand()
+         tree:get_node("top.arr[0]"):expand()
+         tree:render()
+
+         -- The next reply contains a lazy placeholder for index zero.
+         index.children = {}
+         array.declName, array.children = "child[0:0]", { index }
+         hierarchy.reveal("top.a", { select = true })
+         assert.is_true(old_array == tree:get_node("top.arr"))
+         assert.is_true(tree:get_node("top.arr[0]"):is_expanded())
+         assert.is_not_nil(tree:get_node("top.arr[0].width"))
+         assert.is_nil(tree:get_node("top.arr[1]"))
+         local _, row = tree:get_node("top.arr")
+         local line = vim.api.nvim_buf_get_lines(tree.bufnr, row - 1, row, false)[1]
+         assert.is_not_nil(line:find("child[0:0]", 1, true))
+      end)
+   end)
+
+   it("Rejects duplicate paths without changing the live hierarchy", function()
+      with_hierarchy_replies(function(hierarchy, tree, calls, selected_id, _, data)
+         local top = tree:get_node("top")
+         data.members[1].get_id = "ignored wire field"
+         hierarchy.reveal("top.a")
+         assert.are.same("top.a.width", tree:get_node("top.a.width"):get_id())
+         data.members[2] = data.members[1]
+         local messages = capture_notifications(function()
+            hierarchy.reveal("top.a")
+         end)
+         assert.are.same(1, #messages)
+         assert.is_not_nil(messages[1]:find("duplicate hierarchy path: top.a.width", 1, true))
+         assert.is_true(top == tree:get_node("top"))
+         assert.are.same("top.a", selected_id())
+         assert.are.same({ replace = 0, render = 0 }, calls)
+      end)
+   end)
+
+   it("Applies a pending expansion to the live node after a hierarchy rebuild", function()
+      with_hierarchy_replies(function(hierarchy, tree, _, _, change_children)
+         local lsp = require("slang-server._lsp.client")
+         local complete
+         lsp.getScope = function(_, handlers)
+            complete = handlers.on_success
+         end
+
+         local win = hierarchy.state.split.winid
+         local old, row = tree:get_node("top.b")
+         press_key(win, row, "<Space>")
+         assert.is_function(complete)
+
+         change_children()
+         hierarchy.reveal("top.a", { select = true })
+         local current = tree:get_node("top.b")
+         assert.is_true(current ~= old)
+         complete({ { kind = "Param", instName = "loaded", type = "int", value = "1" } })
+         assert.is_true(current:is_expanded())
+         assert.is_not_nil(tree:get_node("top.b.loaded"))
+      end)
+   end)
+
+   it("Keeps a branch collapsed when a pending load completes", function()
+      with_hierarchy_replies(function(hierarchy, tree)
+         local lsp = require("slang-server._lsp.client")
+         local complete
+         lsp.getScope = function(_, handlers)
+            complete = handlers.on_success
+         end
+
+         local win = hierarchy.state.split.winid
+         local b, row = tree:get_node("top.b")
+         press_key(win, row, "<Space>")
+         press_key(win, row, "<Space>")
+         complete({ { kind = "Param", instName = "loaded", type = "int", value = "1" } })
+         assert.is_false(b:is_expanded())
+         local child, child_row = tree:get_node("top.b.loaded")
+         assert.is_not_nil(child)
+         assert.is_nil(child_row)
+      end)
+   end)
+
+   it("Ignores pending load callbacks after a reveal supplies the scope", function()
+      with_hierarchy_replies(function(hierarchy, tree)
+         local lsp = require("slang-server._lsp.client")
+         local request
+         lsp.getScope = function(_, handlers)
+            request = handlers
+         end
+
+         local win = hierarchy.state.split.winid
+         local _, row = tree:get_node("top.b")
+         press_key(win, row, "<Space>")
+         hierarchy.reveal("top.b", { select = true })
+         local messages = capture_notifications(function()
+            request.on_failure("stale failure")
+            request.on_success({ { kind = "Param", instName = "stale", type = "int", value = "1" } })
+         end)
+         assert.are.same({}, messages)
+         assert.is_nil(tree:get_node("top.b.stale"))
+         assert.is_not_nil(tree:get_node("top.b.width"))
+      end)
    end)
 
    it("Explicit commands use the source buffer when focus is in the hierarchy panel", function()
