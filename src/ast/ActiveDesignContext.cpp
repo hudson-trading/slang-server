@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <string_view>
 
-#include "slang/ast/ASTContext.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/Lookup.h"
 #include "slang/ast/expressions/MiscExpressions.h"
@@ -237,14 +236,6 @@ void copyParameterOverrides(ast::HierarchyOverrideNode& shallowOverride,
     }
 }
 
-const ast::Symbol* lookupDesignSymbol(std::string_view path, ast::Compilation& designCompilation) {
-    ast::LookupResult result;
-    ast::ASTContext context(designCompilation.getRoot(), ast::LookupLocation::max);
-    ast::Lookup::name(designCompilation.parseName(path), context,
-                      ast::LookupFlags::AllowUnnamedGenerate, result);
-    return result.found;
-}
-
 const ast::Symbol* mapDesignSymbol(const ast::Symbol& shallowSymbol,
                                    const ast::InstanceBodySymbol& shallowBody,
                                    const ast::InstanceSymbol& designInstance,
@@ -259,7 +250,9 @@ const ast::Symbol* mapDesignSymbol(const ast::Symbol& shallowSymbol,
 
     auto designPath = designInstance.getHierarchicalPath();
     designPath.append(std::string_view(symbolPath).substr(shallowInstancePath.size()));
-    return lookupDesignSymbol(designPath, designCompilation);
+    return lookupHierarchicalPath(designCompilation, designPath,
+                                  ast::LookupFlags::AllowUnnamedGenerate)
+        .found;
 }
 
 } // namespace
@@ -360,7 +353,9 @@ const ast::Symbol* ActiveDesignContext::getDesignSymbol(
     }
     auto symbolPath = shallowSymbol.getHierarchicalPath();
     if (!symbolPath.empty() && symbolPath.front() != '.') {
-        if (auto* symbol = lookupDesignSymbol(symbolPath, designCompilation))
+        if (auto* symbol = lookupHierarchicalPath(designCompilation, symbolPath,
+                                                  ast::LookupFlags::AllowUnnamedGenerate)
+                               .found)
             return symbol;
     }
 
