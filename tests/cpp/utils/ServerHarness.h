@@ -64,6 +64,7 @@ public:
 
     DocumentHandle openFile(std::string fileName);
     DocumentHandle openFile(std::string fileName, std::string text);
+    DocumentHandle openFile(std::string fileName, std::string text, std::string languageId);
 
     void expectError(const std::string& msg) { client.expectError(msg); }
 
@@ -123,7 +124,8 @@ class CompletionHandle;
 // Perform client actions on a document, and inspect the server-side document
 class DocumentHandle {
 public:
-    DocumentHandle(ServerHarness& server, URI uri, std::string text);
+    DocumentHandle(ServerHarness& server, URI uri, std::string text,
+                   std::string languageId = "systemverilog");
 
     std::shared_ptr<server::SlangDoc> doc;
 
@@ -200,6 +202,7 @@ public:
     std::string m_text;
     URI m_uri;
     ServerHarness& m_server;
+    std::string m_languageId;
     lsp::uint m_version = 0;
 };
 

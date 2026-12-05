@@ -15,6 +15,8 @@
 #include "util/Converters.h"
 #include "util/Logging.h"
 #include "util/SlangExtensions.h"
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -39,6 +41,20 @@ using namespace slang;
 SlangDoc::SlangDoc(ServerDriver& driver, URI uri, SourceBuffer buffer) :
     m_driver(driver), m_sourceManager(driver.sm), m_options(driver.options), m_uri(uri),
     m_wsRelativePathOffset(driver.getWsRelativePathOffset(m_uri.getPath())), m_buffer(buffer) {
+}
+
+bool SlangDoc::isSystemVerilog() const {
+    // The editor's selected language mode takes precedence over the file extension.
+    if (m_languageId == "verilog" || m_languageId == "verilogheader")
+        return false;
+    if (m_languageId == "systemverilog" || m_languageId == "systemverilogheader")
+        return true;
+
+    auto extension = std::filesystem::path(m_uri.getPath()).extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return extension != ".v" && extension != ".vh" && extension != ".vl";
 }
 
 std::optional<SourceLocation> SlangDoc::getLocation(const lsp::Position& position) {
