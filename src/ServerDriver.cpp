@@ -326,7 +326,7 @@ void ServerDriver::copyOpenDocumentsFrom(const ServerDriver* oldDriver) {
         // openDocument expects no \0
         auto text = docIt->second->getText();
         text.remove_suffix(1);
-        openDocument(uri, text);
+        openDocument(uri, text, docIt->second->getLanguageId());
     }
 }
 
@@ -374,7 +374,8 @@ std::unique_ptr<ServerDriver> ServerDriver::createFromFileLists(
     return newDriver;
 }
 
-void ServerDriver::openDocument(const URI& uri, const std::string_view text) {
+void ServerDriver::openDocument(const URI& uri, const std::string_view text,
+                                std::string_view languageId) {
     auto docIter = docs.find(uri);
     std::shared_ptr<SlangDoc> doc;
     bool matchesBuildSource = false;
@@ -399,6 +400,9 @@ void ServerDriver::openDocument(const URI& uri, const std::string_view text) {
         doc = SlangDoc::fromText(*this, uri, text);
         docs[uri] = doc;
     }
+
+    // Empty identifiers are used by internal reload paths; keep any editor-selected mode.
+    doc->setLanguageId(languageId);
 
     m_openDocs.insert(uri);
     if (comp && matchesBuildSource && !doc->getAnalysisLimitMessage()) {

@@ -1526,7 +1526,8 @@ std::monostate SlangServer::onShutdown(const std::nullopt_t&) {
 }
 
 void SlangServer::onDocDidOpen(const lsp::DidOpenTextDocumentParams& params) {
-    m_driver->openDocument(params.textDocument.uri, params.textDocument.text);
+    m_driver->openDocument(params.textDocument.uri, params.textDocument.text,
+                           params.textDocument.languageId);
 }
 
 void SlangServer::onDocDidChange(const lsp::DidChangeTextDocumentParams& params,
