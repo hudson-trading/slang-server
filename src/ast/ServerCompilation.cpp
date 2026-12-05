@@ -129,11 +129,7 @@ const slang::ast::Symbol* lookupHierSymbol(slang::ast::Compilation& compilation,
         return nullptr;
     }
 
-    slang::ast::LookupResult result;
-    slang::ast::ASTContext context(compilation.getRoot(), ast::LookupLocation::max);
-    slang::ast::Lookup::name(compilation.parseName(path), context,
-                             ast::LookupFlags::AllowUnnamedGenerate, result);
-    return result.found;
+    return lookupHierarchicalPath(compilation, path, ast::LookupFlags::AllowUnnamedGenerate).found;
 }
 
 // Walks up from `symbol` to the nearest enclosing module/interface instance body, or nullptr if
@@ -276,10 +272,8 @@ std::vector<hier::HierItem_t> getChildrenForScopeSymbol(const slang::ast::Symbol
 // trailing segment doesn't exist (e.g. "top.foo[0].missing" yields [top, foo, foo[0]]).
 std::vector<const slang::ast::Symbol*> lookupScopeChain(slang::ast::Compilation& compilation,
                                                         std::string_view hierPath) {
-    slang::ast::LookupResult lookup;
-    slang::ast::ASTContext context(compilation.getRoot(), ast::LookupLocation::max);
-    slang::ast::Lookup::name(compilation.parseName(hierPath), context,
-                             ast::LookupFlags::AllowUnnamedGenerate, lookup);
+    auto lookup = lookupHierarchicalPath(compilation, hierPath,
+                                         ast::LookupFlags::AllowUnnamedGenerate);
 
     std::vector<const slang::ast::Symbol*> chain;
     auto push = [&](const slang::ast::Symbol* sym) {
@@ -959,11 +953,7 @@ std::vector<lsp::CallHierarchyItem> ServerCompilation::getDocPrepareCallHierarch
 }
 
 bool ServerCompilation::isWcpVariable(const std::string& path) {
-    const auto& root = m_analysis->compilation.getRoot();
-    slang::ast::LookupResult result;
-    slang::ast::ASTContext context(root, ast::LookupLocation::max);
-    slang::ast::Lookup::name(m_analysis->compilation.parseName(path), context,
-                             ast::LookupFlags::None, result);
+    auto result = lookupHierarchicalPath(m_analysis->compilation, path, ast::LookupFlags::None);
 
     if (!result.found) {
         return false;
@@ -1010,11 +1000,7 @@ std::optional<lsp::ShowDocumentParams> ServerCompilation::getHierDocParams(
     const std::string& path) {
     // TODO -- structs / nested structs -- currently taken to variable instance, not
     // type definition -- do we want both?
-    slang::ast::LookupResult result;
-    slang::ast::ASTContext context(m_analysis->compilation.getRoot(),
-                                   slang::ast::LookupLocation::max);
-    slang::ast::Lookup::name(m_analysis->compilation.parseName(path), context,
-                             slang::ast::LookupFlags::None, result);
+    auto result = lookupHierarchicalPath(m_analysis->compilation, path, ast::LookupFlags::None);
     if (!result.found) {
         return std::nullopt;
     }

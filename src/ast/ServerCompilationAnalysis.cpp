@@ -14,10 +14,28 @@
 
 #include "slang/analysis/AnalysisManager.h"
 #include "slang/analysis/ValueDriver.h"
+#include "slang/ast/ASTContext.h"
 #include "slang/ast/Compilation.h"
 #include "slang/text/SourceManager.h"
 
 namespace server {
+
+slang::ast::LookupResult lookupHierarchicalPath(slang::ast::Compilation& compilation,
+                                                std::string_view path,
+                                                slang::bitmask<slang::ast::LookupFlags> flags) {
+    if (path.empty())
+        return {};
+
+    slang::ast::ASTContext context(compilation.getRoot(), slang::ast::LookupLocation::max);
+    slang::Diagnostics diagnostics;
+    const auto& name = compilation.tryParseName(path, diagnostics);
+    if (!diagnostics.empty())
+        return {};
+
+    slang::ast::LookupResult result;
+    slang::ast::Lookup::name(name, context, flags, result);
+    return result;
+}
 
 ServerCompilationAnalysis::ServerCompilationAnalysis(
     const std::unordered_map<std::string, std::shared_ptr<SlangDoc>>& documents, Bag& options,
@@ -78,10 +96,7 @@ std::vector<const slang::analysis::ValueDriver*> ServerCompilationAnalysis::getD
 }
 
 const slang::ast::Symbol& ServerCompilationAnalysis::lookupConeSymbol(const std::string& path) {
-    slang::ast::LookupResult result;
-    slang::ast::ASTContext context(compilation.getRoot(), slang::ast::LookupLocation::max);
-    slang::ast::Lookup::name(compilation.parseName(path), context, slang::ast::LookupFlags::None,
-                             result);
+    auto result = lookupHierarchicalPath(compilation, path, slang::ast::LookupFlags::None);
     if (!result.found) {
         throw std::runtime_error(fmt::format("Could not find path in compiled design: {}", path));
     }
