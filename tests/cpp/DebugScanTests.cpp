@@ -154,6 +154,7 @@ endmodule
     CHECK(result.completionChecks == 2);
     CHECK(result.references == 2);
     CHECK(result.declarations == 2);
+    CHECK(result.referenceChecks == 4);
     REQUIRE(result.diagnostics.size() == 2);
     for (const auto& diag : result.diagnostics) {
         CHECK(rfl::get<std::string>(*diag.code) == "missing-completion");
@@ -165,6 +166,57 @@ endmodule
         CHECK(diag.source != "slang-server-debug");
     CHECK_THROWS_WITH(server.debugScanDocument({doc.m_uri}),
                       "slang.debug.scanDocument requires an open document URI");
+}
+
+TEST_CASE("Debug scan checks references from each destination of an implicit connection",
+          "[debug-scan]") {
+    struct Harness : ScanHarness {
+        lsp::Position port;
+        lsp::Position connection;
+        bool wrongFile;
+        int portQueries = 0;
+
+        std::optional<std::vector<lsp::Location>> getDocReferences(
+            const lsp::ReferenceParams& params, lsp::RequestContext ctx) override {
+            auto refs = SlangServer::getDocReferences(params, ctx);
+            if (params.position == port) {
+                ++portQueries;
+                REQUIRE(params.context.includeDeclaration);
+                REQUIRE(refs);
+                for (auto& ref : *refs) {
+                    if (ref.range.start == connection) {
+                        if (wrongFile)
+                            ref.uri = URI::fromFile("other.sv");
+                        else
+                            --ref.range.end.character;
+                    }
+                }
+            }
+            return refs;
+        }
+    } server;
+    auto doc = server.openFile("connection.sv", R"(
+module leaf(input logic value);
+endmodule
+module top;
+    logic value;
+    leaf inst(.value);
+endmodule
+)");
+    server.port = doc.after("input logic ").getPosition();
+    server.connection = doc.after("inst(.").getPosition();
+    server.wrongFile = GENERATE(true, false);
+    REQUIRE(doc.after("inst(.").getDefinitions().size() == 2);
+    auto result = server.debugScanDocument({doc.m_uri});
+    CHECK(server.portQueries == 1);
+    std::vector<lsp::Diagnostic> missing;
+    for (const auto& diagnostic : result.diagnostics) {
+        if (rfl::get<std::string>(*diagnostic.code) == "missing-reference" &&
+            diagnostic.range.start == server.connection)
+            missing.push_back(diagnostic);
+    }
+    REQUIRE(missing.size() == 1);
+    CHECK(missing.front().message.find("connection.sv:2:25") != std::string::npos);
 }
 
 TEST_CASE("Debug scan excludes inactive text and sourceless system definitions", "[debug-scan]") {
@@ -191,9 +243,11 @@ module top;
 endmodule
 )");
     auto result = server.debugScanDocument({doc.m_uri});
-    for (const auto& diag : result.diagnostics)
+    for (const auto& diag : result.diagnostics) {
         INFO(rfl::json::write(diag));
-    CHECK(result.diagnostics.empty());
+        CHECK(rfl::get<std::string>(*diag.code) == "missing-reference");
+        CHECK(diag.range.start == doc.before("`NUMBER").getPosition());
+    }
     CHECK(result.completionChecks >= 3);
 }
 
@@ -247,9 +301,13 @@ module top;
 endmodule
 )");
     auto result = server.debugScanDocument({doc.m_uri});
-    for (const auto& diagnostic : result.diagnostics)
+    for (const auto& diagnostic : result.diagnostics) {
         INFO(rfl::json::write(diagnostic));
-    CHECK(result.diagnostics.empty());
+        CHECK(rfl::get<std::string>(*diagnostic.code) == "missing-reference");
+        CHECK(std::ranges::any_of(std::array{"ENTRY0", "ENTRY1", "ITEM3", "ITEM4"}, [&](auto name) {
+            return diagnostic.range.start == doc.before(name).getPosition();
+        }));
+    }
 }
 
 TEST_CASE("Debug scan checks built-in hovers and completions without requiring source",
@@ -320,19 +378,29 @@ TEST_CASE("Native scans share editor analysis and preserve workspace configurati
     CHECK_FALSE(document.compilerDiagnostics.empty());
     CHECK(document.result.value().positionEncoding == "utf-8");
     CHECK(document.result.value().references == 2);
-    REQUIRE(document.result.value().diagnostics.size() == 2);
+    std::set<std::string> missingCodes;
     for (const auto& diagnostic : document.result.value().diagnostics) {
-        CHECK(diagnostic.range.start == (lsp::Position{2, 31}));
-        CHECK(rfl::json::write(diagnostic.data).find("\"token\":\"missing\"") != std::string::npos);
+        auto code = rfl::get<std::string>(*diagnostic.code);
+        if (code == "missing-reference") {
+            CHECK(diagnostic.range.start == (lsp::Position{2, 23}));
+            CHECK(diagnostic.message.find("decls.svh:2:5") != std::string::npos);
+        }
+        else {
+            missingCodes.insert(code);
+            CHECK(diagnostic.range.start == (lsp::Position{2, 31}));
+            CHECK(rfl::json::write(diagnostic.data).find("\"token\":\"missing\"") !=
+                  std::string::npos);
+        }
     }
-    CHECK(report.summary.issues == 2);
-    REQUIRE(report.groups.size() == 2);
+    CHECK(missingCodes == std::set<std::string>{"missing-hover-goto", "missing-completion"});
+    CHECK(report.summary.issues == document.result.value().diagnostics.size());
+    REQUIRE(report.groups.size() == report.summary.issues);
     for (const auto& group : report.groups) {
         CHECK(group.role == "reference");
         REQUIRE(group.occurrences.size() == 1);
         CHECK(group.occurrences[0].path == "rtl/top.sv");
         CHECK(group.occurrences[0].line == 3);
-        CHECK(group.occurrences[0].byteColumn == 32);
+        CHECK(group.occurrences[0].byteColumn == (group.code == "missing-reference" ? 24 : 32));
     }
 
     auto single = debugScanWorkspace(root / "rtl/nested/valid.SV");

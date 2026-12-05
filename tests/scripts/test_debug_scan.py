@@ -209,7 +209,8 @@ class DebugScanTests(unittest.TestCase):
 
     def test_native_and_lsp_scans_agree(self):
         sources = {
-            "top.sv": "module top; int value; initial value = missing; endmodule\r\n",
+            "child.sv": "module child; endmodule\n",
+            "top.sv": "module top; child inst(); int value; initial value = missing; endmodule\r\n",
             "nested/types.svh": "typedef int value_t;\n",
         }
         lsp = self.run_scan(sources, expected_status=1)
@@ -231,6 +232,7 @@ class DebugScanTests(unittest.TestCase):
                 "references",
                 "hoverChecks",
                 "definitionChecks",
+                "referenceChecks",
                 "completionChecks",
             ):
                 self.assertEqual(native_doc[field], lsp_doc[field], field)
