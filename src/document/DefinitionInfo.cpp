@@ -1077,6 +1077,13 @@ DefinitionInfo::MacroTarget::MacroTarget(Definition definition,
         macroExpansionText = it->second.getText();
 }
 
+markup::Document DefinitionInfo::EnumRangeTarget::getHover(
+    const SourceManager& sm, BufferID, const Config::HoverConfig& hovers) const {
+    markup::Document doc;
+    appendSyntaxTargets(doc, std::span(&declaration, 1), sm, hovers.docCommentFormat.value());
+    return doc;
+}
+
 markup::Document DefinitionInfo::SymbolTarget::getHover(const SourceManager& sm,
                                                         BufferID /*docBuffer*/,
                                                         const Config::HoverConfig& hovers) const {

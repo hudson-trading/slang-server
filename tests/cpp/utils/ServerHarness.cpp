@@ -7,9 +7,12 @@
 #include <catch2/catch_test_macros.hpp>
 #define CATCH_CONFIG_RUNNER
 #include "ServerHarness.h"
+#include "util/SlangExtensions.h"
 #include <fstream>
 #include <rfl/from_generic.hpp>
 #include <unordered_set>
+
+#include "slang/syntax/AllSyntax.h"
 
 DocumentHandle ServerHarness::openFile(std::string fileName) {
     auto root = m_workspaceFolder ? (m_workspaceFolder->uri.getPath()) : findSlangRoot();
@@ -176,7 +179,8 @@ std::optional<std::vector<lsp::Location>> ServerHarness::getDocReferences(
     auto srcLoc = srcDoc->getLocation(params.position);
     REQUIRE(srcLoc.has_value());
 
-    auto srcTok = srcDoc->getWordTokenAt(*srcLoc);
+    auto srcAnalysis = srcDoc->getAnalysis();
+    auto srcTok = srcAnalysis->getWordTokenAt(*srcLoc);
     REQUIRE(srcTok);
 
     auto expectedText = std::string(srcTok->valueText());
@@ -189,7 +193,17 @@ std::optional<std::vector<lsp::Location>> ServerHarness::getDocReferences(
 
         auto refTok = refDoc->getWordTokenAt(*refLoc);
         REQUIRE(refTok);
-        CHECK(refTok->valueText() == expectedText);
+        if (refTok->valueText() == expectedText)
+            continue;
+        auto* symbol = srcAnalysis->getSymbolAtToken(srcTok);
+        auto* target = refDoc->getAnalysis()->getSymbolAtToken(refTok);
+        REQUIRE(symbol);
+        REQUIRE(target);
+        auto* range = server::getRangedEnumDeclarator(*symbol);
+        REQUIRE(range);
+        CHECK((srcTok->valueText() == range->name.valueText() ||
+               refTok->valueText() == range->name.valueText()));
+        CHECK(target->location == symbol->location);
     }
 
     return refs;

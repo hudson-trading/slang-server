@@ -217,11 +217,10 @@ public:
 
     /// @brief Finds all references to a symbol in this document and adds them to the vector
     /// @param references Vector to append references to
-    /// @param targetLocation The source location of the target symbol
+    /// @param target Symbol whose declaration identifies matching references
     /// @param targetName The name of the symbol to match
     void addLocalReferences(std::vector<lsp::Location>& references,
-                            slang::SourceLocation targetLocation,
-                            std::string_view targetName) const;
+                            const slang::ast::Symbol& target, std::string_view targetName) const;
 
     /// @brief Runs analysis on the shallow compilation and returns diagnostics
     /// @return The analysis diagnostics (owned by internal AnalysisManager)

@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <memory>
 #include <queue>
+#include <set>
 #include <string_view>
 
 #include "slang/ast/Compilation.h"
@@ -1092,6 +1093,13 @@ std::optional<DefinitionInfo> ServerDriver::getDefinitionInfoAt(const URI& uri,
     };
 
     auto localSymbols = analysis->getSymbolsAtToken(declTok);
+    if (!localSymbols.empty()) {
+        auto* range = getRangedEnumDeclarator(*localSymbols.front());
+        if (range && range->name.location() == declTok->location())
+            return DefinitionInfo{sm, DefinitionInfo::EnumRangeTarget{
+                                          DefinitionInfo::SyntaxTarget::fromNode(range, range->name,
+                                                                                 sm)}};
+    }
     if (localSymbols.empty()) {
         auto* previous = analysis->syntaxes.getTokenBefore(declTok->location());
         if (previous && previous->kind == parsing::TokenKind::Dot) {
@@ -1254,6 +1262,9 @@ std::optional<DefinitionInfo> ServerDriver::getDefinitionInfoAt(const URI& uri,
             symSyntax->parent) {
             symSyntax = symSyntax->parent;
         }
+
+        if (auto* decl = getRangedEnumDeclarator(*symbol))
+            return DefinitionInfo::SyntaxTarget::fromNode(decl, decl->name, sm);
 
         auto foundNameToken = findNameToken(symSyntax, symbol->name);
         if (!foundNameToken) {
@@ -1454,7 +1465,7 @@ std::optional<std::vector<lsp::DocumentHighlight>> ServerDriver::getDocDocumentH
 
     // Find all references to the symbol in the current document
     std::vector<lsp::Location> references;
-    analysis->addLocalReferences(references, symbol->location, symbol->name);
+    analysis->addLocalReferences(references, *symbol, declTok->valueText());
     if (references.empty()) {
         return std::nullopt;
     }
@@ -1472,14 +1483,19 @@ std::optional<std::vector<lsp::DocumentHighlight>> ServerDriver::getDocDocumentH
 
 void ServerDriver::addMemberReferences(std::vector<lsp::Location>& references,
                                        const ast::Symbol& parentSymbol,
-                                       const ast::Symbol& targetSymbol, bool isTypeMember,
-                                       const lsp::RequestContext& ctx) {
+                                       const ast::Symbol& targetSymbol, std::string_view targetName,
+                                       bool isTypeMember, const lsp::RequestContext& ctx) {
 
     auto targetBuffer = sm.getFullyOriginalLoc(targetSymbol.location).buffer();
     auto targetDoc = getDocument(URI::fromFile(sm.getFullPath(targetBuffer)));
-    auto targetName = targetSymbol.name;
 
     auto referencingFiles = m_indexer.getFilesReferencingSymbol(parentSymbol.name);
+    // An enum declared in a header can be used in the enclosing scope's own file.
+    if (getRangedEnumDeclarator(targetSymbol) && sm.getIncludedFrom(targetBuffer)) {
+        const auto& owner = sm.getFullPath(sm.getFullyOriginalLoc(parentSymbol.location).buffer());
+        if (std::ranges::find(referencingFiles, owner) == referencingFiles.end())
+            referencingFiles.push_back(owner);
+    }
     for (auto& filePath : referencingFiles) {
         ctx.throwIfCancelled("while finding member references");
         URI fileUri = URI::fromFile(filePath.string());
@@ -1529,13 +1545,19 @@ void ServerDriver::addMemberReferences(std::vector<lsp::Location>& references,
         }
 
         auto fileAnalysis = fileDoc->getAnalysis(ctx);
-        fileAnalysis->addLocalReferences(references, targetSymbol.location, targetName);
+        fileAnalysis->addLocalReferences(references, targetSymbol, targetName);
     }
 }
 
 std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
     const URI& srcUri, const lsp::Position& position, bool includeDeclaration,
     const lsp::RequestContext& ctx) {
+    return findReferences(srcUri, position, includeDeclaration, ctx, nullptr);
+}
+
+std::optional<std::vector<lsp::Location>> ServerDriver::findReferences(
+    const URI& srcUri, const lsp::Position& position, bool includeDeclaration,
+    const lsp::RequestContext& ctx, RenameSpelling* rename) {
     ctx.throwIfCancelled("before finding references");
     auto doc = getDocument(srcUri);
     if (!doc) {
@@ -1620,7 +1642,7 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
 
     std::vector<lsp::Location> references;
 
-    auto targetName = declTok->rawText();
+    auto targetName = declTok->valueText();
 
     auto findPkgReferencesInDocument = [&](const parsing::ParserMetadata& meta, const URI&) {
         for (auto ref : meta.refs) {
@@ -1665,13 +1687,50 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
         }
     };
 
+    std::set<std::pair<std::filesystem::path, size_t>> visitedEnumDeclarations;
     for (size_t targetIndex = 0; targetIndex < targetSymbols.size(); targetIndex++) {
         ctx.throwIfCancelled("while finding references");
-        const auto& target = targetSymbols[targetIndex];
+        const auto target = targetSymbols[targetIndex];
         const auto* targetSymbol = target.symbol;
+        auto memberName = targetSymbol->name;
+        const auto* enumRange = getRangedEnumDeclarator(*targetSymbol);
+        if (enumRange) {
+            auto base = enumRange->name.valueText();
+            memberName = rename ? base : targetName;
+            if (rename && rename->enumBase.empty()) {
+                if (!targetName.starts_with(base))
+                    return std::nullopt;
+                // Editors can prefill a generated spelling, e.g. ENTRY12 -> STATE12.
+                auto suffix = targetName.substr(base.size());
+                if (!suffix.empty() && rename->replacement.ends_with(suffix))
+                    rename->replacement.remove_suffix(suffix.size());
+                if (rename->replacement.empty())
+                    return std::nullopt;
+                rename->enumBase = base;
+            }
+            else if (rename && rename->enumBase != base)
+                return std::nullopt;
+        }
         const auto existingReferenceCount = references.size();
         auto targetLoc = sm.getFullyOriginalLoc(targetSymbol->location);
         auto targetDoc = getDocument(URI::fromFile(sm.getFullPath(targetLoc.buffer())));
+
+        // Separate include occurrences elaborate different enum symbols from one editable name.
+        if (enumRange && sm.getIncludedFrom(targetLoc.buffer()) &&
+            visitedEnumDeclarations.emplace(sm.getFullPath(targetLoc.buffer()), targetLoc.offset())
+                .second) {
+            for (auto& context : getIncludeContexts(sm.getFullPath(targetLoc.buffer()))) {
+                ctx.throwIfCancelled("while resolving included enum declarations");
+                if (context.buffer == targetLoc.buffer())
+                    continue;
+                auto compilation = context.source->getAnalysis(ctx)->getShallowCompilation();
+                auto header = std::make_shared<ShallowAnalysis>(context.buffer, compilation);
+                SourceLocation occurrence(context.buffer, targetLoc.offset());
+                auto* value = header->getSymbolAt(occurrence);
+                if (value && value->location == occurrence && getRangedEnumDeclarator(*value))
+                    addTargetSymbol(value, header, context.buffer);
+            }
+        }
 
         const ast::Symbol* indexedSymbol = targetSymbol;
         while (indexedSymbol && indexedSymbol->kind != ast::SymbolKind::Definition &&
@@ -1706,18 +1765,17 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
 
         // Add refs in declaration file, and remove declaration if requested
         if (targetDoc) {
-            auto targetAnalysis = targetDoc->getAnalysis(ctx);
-            targetAnalysis->addLocalReferences(references, targetSymbol->location, targetName);
+            auto targetAnalysis = enumRange && target.analysisBuffer == targetLoc.buffer()
+                                      ? target.analysis
+                                      : targetDoc->getAnalysis(ctx);
+            targetAnalysis->addLocalReferences(references, *targetSymbol, memberName);
             if (!includeDeclaration) {
-                auto targetLspLoc = lsp::Location{
-                    .uri = URI::fromFile(sm.getFullPath(targetLoc.buffer())),
-                    .range = toRange(SourceRange(targetLoc, targetLoc + targetSymbol->name.size()),
-                                     sm),
-                };
-                references.erase(std::remove_if(references.begin(), references.end(),
+                auto start = toPosition(targetLoc, sm);
+                references.erase(std::remove_if(references.begin() + existingReferenceCount,
+                                                references.end(),
                                                 [&](const lsp::Location& loc) {
-                                                    return loc.uri == targetLspLoc.uri &&
-                                                           loc.range == targetLspLoc.range;
+                                                    return loc.uri == targetDoc->getURI() &&
+                                                           loc.range.start == start;
                                                 }),
                                  references.end());
             }
@@ -1748,6 +1806,11 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
                 processReferencingFiles(targetName, findPkgReferencesInDocument);
             } break;
             default: {
+                if (enumRange && indexedSymbol) {
+                    addMemberReferences(references, *indexedSymbol, *targetSymbol, memberName, true,
+                                        ctx);
+                    break;
+                }
                 if (targetSymbol->getParentScope() == nullptr ||
                     targetSymbol->getParentScope()->asSymbol().getParentScope() == nullptr) {
                     ctx.error(
@@ -1760,16 +1823,17 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
                 auto& gParentSymbol = parentSymbol.getParentScope()->asSymbol();
                 if (gParentSymbol.kind == ast::SymbolKind::CompilationUnit) {
                     // Package and module members
-                    addMemberReferences(references, parentSymbol, *targetSymbol, false, ctx);
+                    addMemberReferences(references, parentSymbol, *targetSymbol, memberName, false,
+                                        ctx);
                 }
                 else if (gParentSymbol.kind == ast::SymbolKind::Package &&
                          ast::Type::isKind(parentSymbol.kind)) {
                     // submembers in the case of structs and enums
-                    addMemberReferences(references, gParentSymbol, *targetSymbol, true, ctx);
+                    addMemberReferences(references, gParentSymbol, *targetSymbol, memberName, true,
+                                        ctx);
                 }
                 else if (targetLoc.buffer() != target.analysisBuffer) {
-                    target.analysis->addLocalReferences(references, targetSymbol->location,
-                                                        targetName);
+                    target.analysis->addLocalReferences(references, *targetSymbol, memberName);
                 }
             }
         }
@@ -1839,8 +1903,8 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
 std::optional<lsp::WorkspaceEdit> ServerDriver::getDocRename(const URI& uri,
                                                              const lsp::Position& position,
                                                              std::string_view newName) {
-    // Reuse getDocReferences to find all locations (including declaration)
-    auto references = getDocReferences(uri, position, /* includeDeclaration */ true);
+    RenameSpelling rename{newName, {}};
+    auto references = findReferences(uri, position, /* includeDeclaration */ true, {}, &rename);
     if (!references || references->empty()) {
         return std::nullopt;
     }
@@ -1849,11 +1913,17 @@ std::optional<lsp::WorkspaceEdit> ServerDriver::getDocRename(const URI& uri,
     std::unordered_map<std::string, std::vector<lsp::TextEdit>> changes;
 
     for (const auto& loc : *references) {
-        lsp::TextEdit edit{
-            .range = loc.range,
-            .newText = std::string(newName),
-        };
-        changes[loc.uri.str()].push_back(edit);
+        auto editRange = loc.range;
+        if (!rename.enumBase.empty()) {
+            auto doc = getDocument(loc.uri);
+            auto start = doc ? doc->getLocation(loc.range.start) : std::nullopt;
+            auto* token = start ? doc->getWordTokenAt(*start) : nullptr;
+            if (!token || !token->valueText().starts_with(rename.enumBase) ||
+                toRange(token->range(), sm) != loc.range)
+                return std::nullopt;
+            editRange.end.character -= token->valueText().size() - rename.enumBase.size();
+        }
+        changes[loc.uri.str()].push_back({editRange, std::string(rename.replacement)});
     }
 
     return lsp::WorkspaceEdit{.changes = changes};

@@ -450,7 +450,10 @@ protected:
                            : pElem.macro() && pElem.macro()->syntaxTarget()
                                ? toString(pElem.macro()->syntaxTarget()->node->kind)
                            : pElem.macro() ? "CommandLineDefine"
-                                           : "SystemName";
+                           : std::holds_alternative<server::DefinitionInfo::EnumRangeTarget>(
+                                 pElem.primaryTarget())
+                               ? "EnumRange"
+                               : "SystemName";
             test.record(fmt::format(" Sym {} : {}\n", nameToken.valueText(), kindStr));
         }
         else {

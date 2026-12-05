@@ -9,12 +9,20 @@
 #include "util/SlangExtensions.h"
 
 #include "slang/ast/types/AllTypes.h"
+#include "slang/syntax/AllSyntax.h"
 #include "slang/syntax/SyntaxKind.h"
 #include "slang/syntax/SyntaxNode.h"
 
 namespace server {
 
 using namespace slang;
+
+const syntax::DeclaratorSyntax* getRangedEnumDeclarator(const ast::Symbol& symbol) {
+    if (symbol.kind != ast::SymbolKind::EnumValue || !symbol.getSyntax())
+        return nullptr;
+    auto* decl = symbol.getSyntax()->as_if<syntax::DeclaratorSyntax>();
+    return decl && !decl->dimensions.empty() ? decl : nullptr;
+}
 
 bool hasValidBuffers(const SourceManager& sm, const std::shared_ptr<syntax::SyntaxTree>& tree) {
     if (!tree)

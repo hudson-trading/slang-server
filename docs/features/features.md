@@ -76,6 +76,15 @@ Known fields remain available when part of a struct type is unresolved, for exam
 
 Go-to references are provided for nearly all symbols except for macros. References and rename connect both sides of implicit port connections. Keep in mind this is an expensive operation, and may take some time for a large repo.
 
+For a ranged enum such as `ENTRY[12:10]`, Go-to Definition on `ENTRY11` selects
+`ENTRY`. Find References on the declaration shows uses of all three values.
+On a generated name it shows uses of that value. Rename updates the whole range
+and preserves the indices. For example, renaming `ENTRY11` to `STATE11` edits
+the declaration to `STATE[12:10]` and the uses to `STATE12`, `STATE11`, and
+`STATE10`. At a use, the server strips the selected index if the replacement ends
+with it. At the declaration, the replacement is always the exact new base name,
+including any trailing digits.
+
 ![goto-refs](/assets/images/gotorefs.gif)
 
 ### Inlay Hints

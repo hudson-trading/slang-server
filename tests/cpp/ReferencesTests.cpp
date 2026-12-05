@@ -72,6 +72,139 @@ TEST_CASE("FindReferences - Simple Variable") {
     CHECK(refs->size() == 3); // declaration + 2 uses
 }
 
+TEST_CASE("Ranged enum navigation and rename use the shared source declarator", "[enum-range]") {
+    ServerHarness server;
+    auto pkg = server.openFile("states.sv", R"(
+package states;
+    typedef enum { LEVEL2[10:9], LEVEL21 } state_t;
+endpackage
+)");
+    pkg.save();
+    auto use = server.openFile("uses.sv", R"(
+module consumer;
+    import states::LEVEL210;
+    int a = LEVEL210, b = states::LEVEL29, c = states::LEVEL21;
+endmodule
+module shadow;
+    int LEVEL210, other = LEVEL210;
+endmodule
+)");
+    use.save();
+
+    auto base = pkg.before("LEVEL2[");
+    auto imported = use.before("LEVEL210;");
+    auto first = use.before("LEVEL210,");
+    auto last = use.before("LEVEL29,");
+    for (auto [cursor, newName] : {std::pair{base, "PHASE7"},
+                                   {imported, "PHASE710"},
+                                   {first, "PHASE7"},
+                                   {last, "PHASE79"}}) {
+        CAPTURE(cursor.getUri().str(), cursor.getPosition().line, cursor.getPosition().character);
+        auto links = cursor.getDefinitions();
+        REQUIRE(links.size() == 1);
+        CHECK(links[0].targetUri == pkg.m_uri);
+        CHECK(links[0].targetSelectionRange ==
+              (lsp::Range{base.getPosition(), pkg.after("LEVEL2").getPosition()}));
+
+        for (bool includeDeclaration : {true, false}) {
+            std::set<std::pair<std::string, lsp::Position>> expected;
+            if (includeDeclaration)
+                expected.emplace(pkg.m_uri.str(), base.getPosition());
+            if (cursor.getPosition() != last.getPosition()) {
+                expected.emplace(use.m_uri.str(), imported.getPosition());
+                expected.emplace(use.m_uri.str(), first.getPosition());
+            }
+            if (cursor.getUri() == pkg.m_uri || cursor.getPosition() == last.getPosition())
+                expected.emplace(use.m_uri.str(), last.getPosition());
+            auto refs = server.getDocReferences(
+                {.context = {.includeDeclaration = includeDeclaration},
+                 .textDocument = {cursor.getUri()},
+                 .position = cursor.getPosition()});
+            REQUIRE(refs);
+            for (const auto& ref : *refs)
+                CHECK(expected.erase({ref.uri.str(), ref.range.start}) == 1);
+            CHECK(expected.empty());
+        }
+        auto edit = server.getDocRename({.textDocument = {cursor.getUri()},
+                                         .position = cursor.getPosition(),
+                                         .newName = newName});
+        REQUIRE(edit);
+        REQUIRE(edit->changes);
+        REQUIRE(edit->changes->size() == 2);
+        for (auto* doc : {&pkg, &use}) {
+            auto changes = edit->changes->at(doc->m_uri.str());
+            std::ranges::sort(changes, std::greater{}, &lsp::TextEdit::range);
+            auto text = doc->getText();
+            for (const auto& change : changes) {
+                auto start = doc->getOffset(change.range.start);
+                text.replace(start, doc->getOffset(change.range.end) - start, change.newText);
+            }
+            if (doc == &pkg)
+                CHECK(text.find("{ PHASE7[10:9], LEVEL21 }") != std::string::npos);
+            else {
+                CHECK(text.find("import states::PHASE710;") != std::string::npos);
+                CHECK(text.find("a = PHASE710, b = states::PHASE79, c = states::LEVEL21;") !=
+                      std::string::npos);
+                CHECK(text.find("int LEVEL210, other = LEVEL210;") != std::string::npos);
+            }
+        }
+    }
+}
+
+TEST_CASE("Ranged enum in a package class finds uses in importing files", "[enum-range]") {
+    ServerHarness server;
+    auto pkg = server.openFile("types.sv", R"(
+package types;
+    class family;
+        typedef enum { ITEM[2] } kind_t;
+    endclass
+endpackage
+)");
+    pkg.save();
+    auto use = server.openFile("consumer.sv", R"(
+module consumer;
+    import types::*;
+    int value = family::ITEM1;
+endmodule
+)");
+    use.save();
+    auto refs = server.getDocReferences({.context = {.includeDeclaration = false},
+                                         .textDocument = {pkg.m_uri},
+                                         .position = pkg.before("ITEM[").getPosition()});
+    REQUIRE(refs);
+    REQUIRE(refs->size() == 1);
+    CHECK(refs->front().uri == use.m_uri);
+    CHECK(refs->front().range.start == use.before("ITEM1").getPosition());
+}
+
+TEST_CASE("Rename a ranged enum connected to an implicit port", "[enum-range]") {
+    ServerHarness server;
+    auto doc = server.openFile("ports.sv", R"(
+module leaf(input int ENTRY1);
+    int port_use = ENTRY1;
+endmodule
+module top;
+    typedef enum { ENTRY[2] } entry_t;
+    entry_t value = ENTRY0;
+    leaf inst(.ENTRY1);
+endmodule
+)");
+    for (auto [cursor, newName] :
+         {std::pair{doc.before("ENTRY["), "STATE"}, {doc.after("input int "), "STATE1"}}) {
+        auto edit = server.getDocRename(
+            {.textDocument = {doc.m_uri}, .position = cursor.getPosition(), .newName = newName});
+        REQUIRE(edit);
+        REQUIRE(edit->changes);
+        auto changes = edit->changes->at(doc.m_uri.str());
+        REQUIRE(changes.size() == 5);
+        for (const auto& change : changes) {
+            auto start = doc.getOffset(change.range.start);
+            CHECK(doc.getText().substr(start, doc.getOffset(change.range.end) - start) == "ENTRY");
+            CHECK(change.newText == "STATE");
+        }
+    }
+}
+
 TEST_CASE("Rename - Encoded Filename") {
     ServerHarness server;
     auto doc = server.openFile("a %23#.sv", R"(
