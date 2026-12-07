@@ -16,13 +16,9 @@
             }
           ]
         },
-        "statementGapLines": {
+        "groupSeparatorLines": {
           "type": "integer",
-          "description": "Number of existing separator lines required to split an alignment group of assignment statements or standalone variable, net, and parameter declarations. Empty lines count once; a standalone N-line comment region counts N-1. Does not insert lines; values below 1 use 1."
-        },
-        "listGapLines": {
-          "type": "integer",
-          "description": "Number of existing separator lines required to split an alignment group of ports, parameter ports, connections, case items, struct fields, assignment-pattern fields, and other non-statement rows. Empty lines count once; a standalone N-line comment region counts N-1. Does not insert lines; values below 1 use 1."
+          "description": "Number of existing separator lines required to split an alignment group of in-body code (assignment statements, local declarations). Empty lines count once; a standalone N-line comment region counts N-1. Structural groups (ports, params, case items, struct members, struct-pattern assigns) always require 2 separator lines. Does not insert lines; values below 1 use 1."
         }
       },
       "required": []
