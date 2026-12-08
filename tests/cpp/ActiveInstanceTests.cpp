@@ -336,5 +336,10 @@ endmodule
 
     CHECK_NOTHROW(server.getDocInlayHint(
         {.textDocument = id, .range = {.start = {0, 0}, .end = doc.end().getPosition()}}));
-    CHECK_NOTHROW(server.getDocHover({.textDocument = id, .position = classParam}));
+    std::optional<lsp::Hover> hover;
+    REQUIRE_NOTHROW(hover = server.getDocHover({.textDocument = id, .position = classParam}));
+    REQUIRE(hover);
+    // Falls back to the shallow symbol instead of failing the request.
+    CHECK(rfl::get<lsp::MarkupContent>(hover->contents).value.find("**Parameter** `N`") !=
+          std::string::npos);
 }
