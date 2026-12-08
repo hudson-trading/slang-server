@@ -265,6 +265,12 @@ void ServerDiagClient::clear(URI uri) {
 }
 
 void ServerDiagClient::clearAndPush() {
+    if (m_client.deferDiagnostics) {
+        // Nothing has reached the client yet, so there is nothing to clear there.
+        m_diagnostics.clear();
+        m_dirtyUris.clear();
+        return;
+    }
     for (const auto& [uri, diags] : m_diagnostics) {
         m_client.onDocPublishDiagnostics(
             lsp::PublishDiagnosticsParams{.uri = uri, .diagnostics = {}});
@@ -286,6 +292,9 @@ void ServerDiagClient::clear() {
 }
 
 void ServerDiagClient::pushDiags(const URI& priorityUri) {
+    // Keep the URI dirty so the deferred push in `initialized` sends it.
+    if (m_client.deferDiagnostics)
+        return;
     auto it = m_diagnostics.find(priorityUri);
     if (it != m_diagnostics.end()) {
         m_client.onDocPublishDiagnostics(
@@ -300,6 +309,8 @@ void ServerDiagClient::pushDiags(const URI& priorityUri) {
 }
 
 void ServerDiagClient::pushDiags() {
+    if (m_client.deferDiagnostics)
+        return;
     for (auto& uri : m_dirtyUris) {
         auto it = m_diagnostics.find(uri);
         if (it != m_diagnostics.end()) {

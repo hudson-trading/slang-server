@@ -109,6 +109,11 @@ public:
         }
     } capabilities;
 
+    /// Set between the `initialize` request and the `initialized` notification. The LSP spec
+    /// forbids publishing diagnostics before the initialize response, and clients such as
+    /// vscode-languageclient drop them, so they are held until `initialized` arrives.
+    bool deferDiagnostics = false;
+
 private:
     /// Pack arbitrary values into the LSP `arguments` array via rfl serialization.
     template<typename... Args>
