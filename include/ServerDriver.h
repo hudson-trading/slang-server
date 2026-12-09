@@ -17,6 +17,7 @@
 #include "lsp/RequestContext.h"
 #include "lsp/URI.h"
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -35,18 +36,23 @@ using namespace slang;
 /// options passed in a filelist
 class ServerDriver {
 public:
+    /// Runs on a new driver once its flags load, before it analyzes any document.
+    using BeforeAnalysis = std::function<void(const ServerDriver&)>;
+
     /// Create an explore driver; failed loads return null when requireValidConfig is set.
     static std::unique_ptr<ServerDriver> createForExplore(
         Indexer& indexer, SlangLspClient& client, const Config& config,
         std::optional<std::string_view> workspaceFolder = std::nullopt,
-        const ServerDriver* oldDriver = nullptr, bool requireValidConfig = false);
+        const ServerDriver* oldDriver = nullptr, bool requireValidConfig = false,
+        const BeforeAnalysis& beforeAnalysis = {});
 
     /// Create a build driver; failed loads return null when requireValidConfig is set.
     static std::unique_ptr<ServerDriver> createFromFileLists(
         Indexer& indexer, SlangLspClient& client, const Config& config,
         std::vector<std::string> buildfiles,
         std::optional<std::string_view> workspaceFolder = std::nullopt,
-        const ServerDriver* oldDriver = nullptr, bool requireValidConfig = false);
+        const ServerDriver* oldDriver = nullptr, bool requireValidConfig = false,
+        const BeforeAnalysis& beforeAnalysis = {});
     /// Mapping of URI to SlangDoc, which may hold a shallow analysis of the document
     std::unordered_map<URI, std::shared_ptr<SlangDoc>> docs;
 
