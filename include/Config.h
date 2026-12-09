@@ -89,7 +89,7 @@ struct Config {
 
     // This can't be defaulted because of how we paint configs over each other and append
     // lists together.
-    std::vector<std::string> getIndexGlobs() {
+    std::vector<std::string> getIndexGlobs() const {
         if (indexGlobs.value().size() == 0) {
             return std::vector<std::string>{"./.../*.sv*"};
         }

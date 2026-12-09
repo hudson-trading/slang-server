@@ -543,7 +543,9 @@ TEST_CASE("Include context follows includes that configured defines enable") {
                                 "`include \"checks.sv\"\n"
                                 "`endif\n"
                                 "endmodule\n";
-    std::ofstream(root / ".slang" / "server.json") << fmt::format(R"({{"flags":"{}"}})", flag);
+    const auto config = root / ".slang" / "server.json";
+    const auto flagConfig = fmt::format(R"({{"flags":"{}"}})", flag);
+    std::ofstream(config) << flagConfig;
     std::ofstream(root / "checks.sv") << checksText;
     std::ofstream(root / "top.sv") << topText;
     ServerHarness server(lsp::InitializeParams{
@@ -561,6 +563,17 @@ TEST_CASE("Include context follows includes that configured defines enable") {
     CHECK(lenses->front().command->title == "Included by top.sv:3");
     // The configured define isn't indexed as a macro of the files that it applies to
     CHECK(server.m_indexer.getFilesForMacro("CHECKS").empty());
+
+    // A reload reindexes with the new defines before it reanalyzes the open file
+    auto reload = [&](std::string_view text) {
+        std::ofstream(config) << text;
+        server.onWorkspaceDidChangeWatchedFiles(
+            {.changes = {{URI::fromFile(config), lsp::FileChangeType::Changed}}});
+    };
+    reload("{}");
+    CHECK_FALSE(checks.getDiagnostics().empty());
+    reload(flagConfig);
+    CHECK(checks.getDiagnostics().empty());
 }
 
 TEST_CASE("Editing and saving includers updates shared header context") {
