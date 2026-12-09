@@ -14,16 +14,23 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "slang/analysis/AnalysisManager.h"
 #include "slang/analysis/AnalysisOptions.h"
 #include "slang/analysis/AnalysisQueries.h"
+#include "slang/ast/Lookup.h"
 #include "slang/util/Bag.h"
 
 namespace server {
 using namespace slang;
+
+/// Look up a hierarchical path, returning an empty result if it cannot be parsed.
+slang::ast::LookupResult lookupHierarchicalPath(slang::ast::Compilation& compilation,
+                                                std::string_view path,
+                                                slang::bitmask<slang::ast::LookupFlags> flags);
 
 /// @brief Contains the analysis state surrounding a compilation, recreated on every refresh (file
 /// save when compilation is set). This includes the compilation itself, references to used buffers,

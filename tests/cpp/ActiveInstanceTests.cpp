@@ -3,10 +3,15 @@
 
 #include "utils/ServerHarness.h"
 #include <algorithm>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <variant>
+
+#include "slang/util/OS.h"
+#include "slang/util/ScopeGuard.h"
 
 TEST_CASE("EditingDocumentsPreservesActiveInstanceHover") {
     ServerHarness server("active_interface_port_hover");
@@ -305,4 +310,36 @@ endmodule
     auto active = server.getActiveInstance("leaf");
     REQUIRE(active);
     CHECK(active->instPath == "top.leaf8");
+}
+
+TEST_CASE("ActiveDesignRequestsTolerateParameterizedClassMembers") {
+    auto root = fs::weakly_canonical(fs::temp_directory_path()) /
+                fmt::format("slang_param_class_{}", slang::OS::getpid());
+    fs::create_directories(root);
+    slang::ScopeGuard cleanup([&] {
+        std::error_code ignored;
+        fs::remove_all(root, ignored);
+    });
+    const std::string text = R"(module m #(parameter N = 1);
+  class c #(N);
+  endclass
+endmodule
+)";
+    std::ofstream(root / "m.sv") << text;
+    ServerHarness server(lsp::InitializeParams{
+        .workspaceFolders = {{lsp::WorkspaceFolder{URI::fromFile(root), "param_class"}}}});
+    server.setTopLevel((root / "m.sv").string());
+
+    auto doc = server.openFile("m.sv", text);
+    lsp::TextDocumentIdentifier id{.uri = doc.doc->getURI()};
+    auto classParam = doc.after("class c #(").getPosition();
+
+    CHECK_NOTHROW(server.getDocInlayHint(
+        {.textDocument = id, .range = {.start = {0, 0}, .end = doc.end().getPosition()}}));
+    std::optional<lsp::Hover> hover;
+    REQUIRE_NOTHROW(hover = server.getDocHover({.textDocument = id, .position = classParam}));
+    REQUIRE(hover);
+    // Falls back to the shallow symbol instead of failing the request.
+    CHECK(rfl::get<lsp::MarkupContent>(hover->contents).value.find("**Parameter** `N`") !=
+          std::string::npos);
 }
