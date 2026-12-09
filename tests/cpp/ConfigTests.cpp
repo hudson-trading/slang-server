@@ -5,6 +5,7 @@
 #include "util/Process.h"
 #include "utils/ServerHarness.h"
 #include "utils/Utils.h"
+#include <algorithm>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstdio>
@@ -2192,3 +2193,27 @@ TEST_CASE("Formatting checks the nearest slang-format scope before running the c
     CHECK(formatterRan("rtl2/a.sv"));
 }
 #endif
+
+TEST_CASE("Build diagnostics from initialize are published after initialized") {
+    ConfigWorkspace workspace;
+    workspace.write("top.sv", "module top;\n  missing_child child();\nendmodule\n");
+    workspace.write("build.f", "top.sv\n");
+    rfl::Generic::Object config;
+    config["build"] = rfl::to_generic(std::string("build.f"));
+    workspace.write(".slang/server.json", rfl::json::write(rfl::Generic(config)));
+
+    ClientHarness client;
+    server::SlangServer server(client);
+    server.getInitialize(lsp::InitializeParams{
+        .workspaceFolders = {{lsp::WorkspaceFolder{URI::fromFile(workspace.root), "config"}}}});
+    // The LSP spec forbids notifications before the initialize response, and
+    // vscode-languageclient drops diagnostics that arrive then.
+    CHECK(client.diagnosticPublications.empty());
+
+    server.onInitialized(lsp::InitializedParams{});
+    const auto top = URI::fromFile(workspace.root / "top.sv");
+    CHECK(std::ranges::count(client.diagnosticPublications, top) == 1);
+    auto diagnostics = client.getDiagnostics(top);
+    REQUIRE(diagnostics.size() == 1);
+    CHECK(diagnostics.front().message.find("missing_child") != std::string::npos);
+}

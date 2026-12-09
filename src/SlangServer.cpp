@@ -61,6 +61,9 @@ SlangServer::SlangServer(SlangLspClient& client) : m_client(client), m_config(Co
 
 // InitializeResult initialize(InitializeParams)
 lsp::InitializeResult SlangServer::getInitialize(const lsp::InitializeParams& params) {
+    // Diagnostics from loading the config are published once the client sends `initialized`.
+    m_client.deferDiagnostics = true;
+
     // TODO: may want to use raw strings here bc all these types make compile time longer
 
     // File Lifecycle
@@ -323,6 +326,10 @@ lsp::InitializeResult SlangServer::getInitialize(const lsp::InitializeParams& pa
 void SlangServer::onInitialized(const lsp::InitializedParams&) {
     INFO("Server initialized at {}", m_workspaceFolder ? m_workspaceFolder->uri.getPath() : "none");
     m_client.setConfig(m_config);
+
+    m_client.deferDiagnostics = false;
+    if (m_driver)
+        m_driver->diagClient->pushDiags();
 
     if (m_workspaceFolder) {
         auto options = m_fileWatchers.registrationOptions(m_workspaceFolder->uri);
