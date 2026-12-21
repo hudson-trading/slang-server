@@ -13,9 +13,10 @@ function M.open(opts)
    local sorters = require("telescope.sorters")
 
    local displayer = entry_display.create({ separator = " ", items = { {}, { remaining = true } } })
-   local finder = {
+   local finder = setmetatable({
       close = function() end,
-      find = function(_, prompt, process_result, process_complete)
+   }, {
+      __call = function(_, prompt, process_result, process_complete)
          opts.search(prompt, function(result)
             for index, item in ipairs(result.matches) do
                process_result({
@@ -30,7 +31,7 @@ function M.open(opts)
             process_complete()
          end)
       end,
-   }
+   })
 
    pickers.new({}, {
       prompt_title = "Search hierarchy",
