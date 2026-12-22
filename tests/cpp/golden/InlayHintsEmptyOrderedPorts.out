@@ -1,0 +1,9 @@
+
+module child(input logic a, input logic b, input logic c);
+endmodule
+
+module top;
+    logic x, z;
+    child u(/*a:*/ x, , /*c:*/ z);
+    child v(, , /*c:*/ z);
+endmodule
