@@ -156,6 +156,10 @@ void InlayHintCollector::handle(const HierarchyInstantiationSyntax& syntax) {
                         .paddingRight = true,
                     });
                 } break;
+                case SyntaxKind::EmptyPortConnection:
+                    // An empty ordered connection still takes the next port
+                    portIndex++;
+                    break;
                 case SyntaxKind::NamedPortConnection: {
                     if (!m_portTypes) {
                         continue;

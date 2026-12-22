@@ -665,3 +665,21 @@ endmodule
     InlayHintScanner scanner;
     scanner.scanDocument(hdl);
 }
+
+TEST_CASE("InlayHintsEmptyOrderedPorts") {
+    /// Test ordered port hints after empty connections, which still take a port
+    ServerHarness server("");
+    auto hdl = server.openFile("inlay_empty_ordered_ports.sv", R"(
+module child(input logic a, input logic b, input logic c);
+endmodule
+
+module top;
+    logic x, z;
+    child u(x, , z);
+    child v(, , z);
+endmodule
+)");
+
+    InlayHintScanner scanner;
+    scanner.scanDocument(hdl);
+}
