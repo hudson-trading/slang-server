@@ -1254,6 +1254,287 @@ TEST_CASE("Rename - Port From Instance Connection") {
     }
 }
 
+// Renames at the cursor and returns the document's text afterwards, unchanged if nothing is renamed
+static std::string getRenamedText(ServerHarness& server, DocumentHandle& hdl, const Cursor& cursor,
+                                  const std::string& newName) {
+    auto edit = server.getDocRename(lsp::RenameParams{
+        .textDocument = {.uri = cursor.getUri()},
+        .position = cursor.getPosition(),
+        .newName = newName,
+    });
+    if (!edit || !edit->changes)
+        return hdl.withTextEdits({});
+    return hdl.withTextEdits((*edit->changes)[hdl.m_uri.str()]);
+}
+
+TEST_CASE("Rename - Implicit Port Connections Keep The Other Name") {
+    ServerHarness server;
+    auto hdl = server.openFile("test.sv", R"(
+module child(input logic clk);
+    logic q;
+    always_ff @(posedge clk) q <= 1;
+endmodule
+
+module top;
+    logic clk, clock;
+    assign clock = clk;
+    child u(.clk);
+endmodule
+
+module other;
+    logic clk;
+    child v(.clk);
+    child w(.clk(clk));
+endmodule
+)");
+    const std::string portRenamed = R"(
+module child(input logic clock);
+    logic q;
+    always_ff @(posedge clock) q <= 1;
+endmodule
+
+module top;
+    logic clk, clock;
+    assign clock = clk;
+    child u(.clock(clk));
+endmodule
+
+module other;
+    logic clk;
+    child v(.clock(clk));
+    child w(.clock(clk));
+endmodule
+)";
+
+    SECTION("Port") {
+        CHECK(getRenamedText(server, hdl, hdl.after("input logic c"), "clock") == portRenamed);
+    }
+    SECTION("Port from the connection") {
+        CHECK(getRenamedText(server, hdl, hdl.after("child u(.c"), "clock") == portRenamed);
+    }
+    SECTION("Connected signal") {
+        auto signal = hdl.after("module top;\n    logic c");
+        CHECK(getRenamedText(server, hdl, signal, "sys_clk") == R"(
+module child(input logic clk);
+    logic q;
+    always_ff @(posedge clk) q <= 1;
+endmodule
+
+module top;
+    logic sys_clk, clock;
+    assign clock = sys_clk;
+    child u(.clk(sys_clk));
+endmodule
+
+module other;
+    logic clk;
+    child v(.clk);
+    child w(.clk(clk));
+endmodule
+)");
+    }
+}
+
+TEST_CASE("Rename - Implicit Port Connection Across Files") {
+    // The port and the signal are declared at the same line and column of their files
+    ServerHarness server("implicit_ports");
+    auto child = server.openFile("child.sv");
+    auto top = server.openFile("top.sv");
+
+    auto port = child.after("input logic c");
+    CHECK(getRenamedText(server, child, port, "clock") == R"(module child(
+    input logic clock
+);
+endmodule
+)");
+    CHECK(getRenamedText(server, top, port, "clock") == R"(module top;
+    logic       clk;
+    child u(.clock(clk));
+endmodule
+)");
+
+    auto signal = top.after("logic       c");
+    CHECK(getRenamedText(server, child, signal, "sys_clk") == R"(module child(
+    input logic clk
+);
+endmodule
+)");
+    CHECK(getRenamedText(server, top, signal, "sys_clk") == R"(module top;
+    logic       sys_clk;
+    child u(.clk(sys_clk));
+endmodule
+)");
+}
+
+TEST_CASE("Rename - Implicit Port Connection With A Later Signal") {
+    ServerHarness server;
+    // The connection comes before the inner clk, so it uses the outer one
+    auto hdl = server.openFile("test.sv", R"(
+module child(input logic clk);
+endmodule
+
+module top;
+    logic clk;
+    if (1) begin : g
+        child u(.clk);
+        logic clk;
+    end
+endmodule
+)");
+
+    CHECK(getRenamedText(server, hdl, hdl.after("child u(.c"), "clock") == R"(
+module child(input logic clock);
+endmodule
+
+module top;
+    logic clk;
+    if (1) begin : g
+        child u(.clock(clk));
+        logic clk;
+    end
+endmodule
+)");
+    CHECK(getRenamedText(server, hdl, hdl.after("module top;\n    logic c"), "sys_clk") == R"(
+module child(input logic clk);
+endmodule
+
+module top;
+    logic sys_clk;
+    if (1) begin : g
+        child u(.clk(sys_clk));
+        logic clk;
+    end
+endmodule
+)");
+}
+
+TEST_CASE("Rename - Implicit Port Connection On An Instance Array") {
+    ServerHarness server;
+    // The array has no elements in the first instance of mid
+    auto hdl = server.openFile("test.sv", R"(
+module child(input logic clk);
+endmodule
+
+module mid #(parameter int N = 1) ();
+    if (N > 0) begin : g
+        logic clk;
+        child u[N](.clk);
+    end
+endmodule
+
+module top;
+    mid #(0) a();
+    mid #(2) b();
+endmodule
+)");
+
+    CHECK(getRenamedText(server, hdl, hdl.after("input logic c"), "clock") == R"(
+module child(input logic clock);
+endmodule
+
+module mid #(parameter int N = 1) ();
+    if (N > 0) begin : g
+        logic clk;
+        child u[N](.clock(clk));
+    end
+endmodule
+
+module top;
+    mid #(0) a();
+    mid #(2) b();
+endmodule
+)");
+    CHECK(getRenamedText(server, hdl, hdl.after("begin : g\n        logic c"), "sys_clk") == R"(
+module child(input logic clk);
+endmodule
+
+module mid #(parameter int N = 1) ();
+    if (N > 0) begin : g
+        logic sys_clk;
+        child u[N](.clk(sys_clk));
+    end
+endmodule
+
+module top;
+    mid #(0) a();
+    mid #(2) b();
+endmodule
+)");
+}
+
+TEST_CASE("Rename - Implicit Port Connection To An Unknown Module") {
+    ServerHarness server;
+    const std::string text = R"(
+module top;
+    logic clk, q;
+    assign q = clk;
+    missing u(.clk);
+endmodule
+)";
+    auto hdl = server.openFile("test.sv", text);
+
+    // The port isn't known, and renaming the signal instead would lose the connection
+    CHECK(getRenamedText(server, hdl, hdl.after("missing u(.c"), "clock") == text);
+}
+
+TEST_CASE("Rename - Implicit Port Connection With Escaped Names") {
+    ServerHarness server;
+    auto hdl = server.openFile("test.sv", R"(
+module child(input logic \clk );
+endmodule
+
+module top;
+    logic clk;
+    child u(.clk);
+    child v(.\clk );
+endmodule
+)");
+
+    // An escaped name ends at whitespace, so it needs a space before the parenthesis
+    CHECK(getRenamedText(server, hdl, hdl.after("child u(.c"), "clock") == R"(
+module child(input logic clock );
+endmodule
+
+module top;
+    logic clk;
+    child u(.clock(clk));
+    child v(.clock(\clk ) );
+endmodule
+)");
+}
+
+TEST_CASE("Rename - Implicit Port Connection To An Escaped Name") {
+    ServerHarness server;
+    auto hdl = server.openFile("test.sv", R"(
+module child(input logic clk );
+endmodule
+
+module top;
+    logic clk ;
+    child u(.clk );
+endmodule
+)");
+
+    CHECK(getRenamedText(server, hdl, hdl.after("input logic c"), "\\clk[0]") == R"(
+module child(input logic \clk[0] );
+endmodule
+
+module top;
+    logic clk ;
+    child u(.\clk[0] (clk) );
+endmodule
+)");
+    CHECK(getRenamedText(server, hdl, hdl.after("module top;\n    logic c"), "\\clk[0]") == R"(
+module child(input logic clk );
+endmodule
+
+module top;
+    logic \clk[0] ;
+    child u(.clk(\clk[0] ) );
+endmodule
+)");
+}
+
 TEST_CASE("FindReferences - Port Across Instance Boundary") {
     ServerHarness server("indexer_test");
     auto hdl = server.openFile("port_rename.sv");

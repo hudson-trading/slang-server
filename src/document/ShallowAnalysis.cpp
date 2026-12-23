@@ -1211,6 +1211,26 @@ slang::SmallVector<const ast::Symbol*, 2> ShallowAnalysis::getSymbolsAtToken(
     return symbols;
 }
 
+std::optional<ShallowAnalysis::ImplicitPort> ShallowAnalysis::getImplicitPort(
+    const parsing::Token* token) const {
+    auto* syntax = syntaxes.getTokenParent(token);
+    auto* connection = syntax ? syntax->as_if<syntax::NamedPortConnectionSyntax>() : nullptr;
+    if (!connection || connection->openParen)
+        return std::nullopt;
+
+    // An unknown port isn't indexed, and the token would resolve to the signal alone
+    ImplicitPort result;
+    if (m_symbolIndexer.getSymbols(token).empty())
+        return result;
+
+    // A signal that is in scope is listed before the port
+    auto symbols = getSymbolsAtToken(token);
+    result.port = symbols.back();
+    if (symbols.size() > 1)
+        result.signal = symbols.front();
+    return result;
+}
+
 const ast::Symbol* ShallowAnalysis::getSymbolAtToken(const parsing::Token* declTok) const {
     auto symbols = getSymbolsAtToken(declTok);
     if (declTok) {
