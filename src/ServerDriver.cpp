@@ -1536,6 +1536,12 @@ void ServerDriver::addMemberReferences(std::vector<lsp::Location>& references,
 std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
     const URI& srcUri, const lsp::Position& position, bool includeDeclaration,
     const lsp::RequestContext& ctx) {
+    return findReferences(srcUri, position, includeDeclaration, /* forRename */ false, ctx);
+}
+
+std::optional<std::vector<lsp::Location>> ServerDriver::findReferences(
+    const URI& srcUri, const lsp::Position& position, bool includeDeclaration, bool forRename,
+    const lsp::RequestContext& ctx) {
     ctx.throwIfCancelled("before finding references");
     auto doc = getDocument(srcUri);
     if (!doc) {
@@ -1585,6 +1591,15 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
     auto addTargetsAt = [&](const std::shared_ptr<SlangDoc>& referenceDoc,
                             const std::shared_ptr<ShallowAnalysis>& referenceAnalysis,
                             const parsing::Token* token) {
+        if (forRename) {
+            if (auto implicitPort = referenceAnalysis->getImplicitPort(token)) {
+                // The port and the signal are renamed separately. From `.clk` itself, it's the port
+                if (targetSymbols.empty())
+                    addTargetSymbol(implicitPort->port, referenceAnalysis,
+                                    referenceDoc->getBuffer());
+                return;
+            }
+        }
         auto symbols = referenceAnalysis->getSymbolsAtToken(token);
         bool hasGlobal = std::ranges::any_of(symbols, [](const auto* symbol) {
             return symbol->kind == ast::SymbolKind::Definition ||
@@ -1839,20 +1854,55 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
 std::optional<lsp::WorkspaceEdit> ServerDriver::getDocRename(const URI& uri,
                                                              const lsp::Position& position,
                                                              std::string_view newName) {
-    // Reuse getDocReferences to find all locations (including declaration)
-    auto references = getDocReferences(uri, position, /* includeDeclaration */ true);
+    auto references = findReferences(uri, position, /* includeDeclaration */ true,
+                                     /* forRename */ true, {});
     if (!references || references->empty()) {
         return std::nullopt;
     }
 
+    auto isRenamed = [&](const ast::Symbol* symbol) {
+        if (!symbol)
+            return false;
+        auto declaration = toOriginalLocation(SourceRange(symbol->location, symbol->location), sm);
+        return std::ranges::any_of(*references, [&](const lsp::Location& reference) {
+            return reference.range.start == declaration.range.start &&
+                   reference.uri == declaration.uri;
+        });
+    };
+
+    // An escaped name only ends at whitespace
+    auto terminated = [](std::string_view name) {
+        return fmt::format("{}{}", name, name.starts_with('\\') ? " " : "");
+    };
+
     // Group edits by URI
     std::unordered_map<std::string, std::vector<lsp::TextEdit>> changes;
 
+    std::shared_ptr<SlangDoc> doc;
+    std::shared_ptr<ShallowAnalysis> analysis;
     for (const auto& loc : *references) {
+        if (!doc || doc->getURI() != loc.uri) {
+            doc = getDocument(loc.uri);
+            // Files without an analysis only hold module and package references, never a port
+            analysis = doc && doc->hasAnalysis() ? doc->getAnalysis() : nullptr;
+        }
+
         lsp::TextEdit edit{
             .range = loc.range,
             .newText = std::string(newName),
         };
+        auto start = analysis ? toSourceLocation(doc->getBuffer(), loc.range.start, sm)
+                              : std::nullopt;
+        auto* token = start ? analysis->getWordTokenAt(*start) : nullptr;
+        if (auto implicitPort = token ? analysis->getImplicitPort(token) : std::nullopt) {
+            // Write out both names, since only one side of `.clk` changes
+            const bool portRenamed = isRenamed(implicitPort->port);
+            if (portRenamed != isRenamed(implicitPort->signal)) {
+                auto oldName = token->rawText();
+                edit.newText = fmt::format("{}({})", terminated(portRenamed ? newName : oldName),
+                                           terminated(portRenamed ? oldName : newName));
+            }
+        }
         changes[loc.uri.str()].push_back(edit);
     }
 
