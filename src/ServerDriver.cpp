@@ -1620,7 +1620,8 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
 
     std::vector<lsp::Location> references;
 
-    auto targetName = declTok->rawText();
+    // Symbol names and the indexer use the identifier's value, so `\foo ` and `foo` match.
+    auto targetName = declTok->valueText();
 
     auto findPkgReferencesInDocument = [&](const parsing::ParserMetadata& meta, const URI&) {
         for (auto ref : meta.refs) {
@@ -1709,15 +1710,13 @@ std::optional<std::vector<lsp::Location>> ServerDriver::getDocReferences(
             auto targetAnalysis = targetDoc->getAnalysis(ctx);
             targetAnalysis->addLocalReferences(references, targetSymbol->location, targetName);
             if (!includeDeclaration) {
-                auto targetLspLoc = lsp::Location{
-                    .uri = URI::fromFile(sm.getFullPath(targetLoc.buffer())),
-                    .range = toRange(SourceRange(targetLoc, targetLoc + targetSymbol->name.size()),
-                                     sm),
-                };
+                // Match on the start: an escaped name's token is longer than the name.
+                auto targetUri = URI::fromFile(sm.getFullPath(targetLoc.buffer()));
+                auto targetStart = toPosition(targetLoc, sm);
                 references.erase(std::remove_if(references.begin(), references.end(),
                                                 [&](const lsp::Location& loc) {
-                                                    return loc.uri == targetLspLoc.uri &&
-                                                           loc.range == targetLspLoc.range;
+                                                    return loc.uri == targetUri &&
+                                                           loc.range.start == targetStart;
                                                 }),
                                  references.end());
             }
