@@ -59,7 +59,7 @@ macromodule m3;
 
     m2 #(
         .x_t(y_t)
-    ) m (, /*a:*/ b, /*b:*/ c, /*c:*/ d, );
+    ) m (, /*b:*/ b, /*c:*/ c, /*d2:*/ d, );
 
 
     typedef p::y2 y2;
