@@ -1383,3 +1383,65 @@ endmodule
     REQUIRE(refs.has_value());
     CHECK(getReferenceLines(*refs) == std::vector<lsp::uint>{2, 4, 8});
 }
+
+TEST_CASE("FindReferences - Escaped Identifier") {
+    ServerHarness server;
+    auto hdl = server.openFile("test.sv", R"(
+module top;
+    logic \bus[0] ;
+    logic \plain ;
+    assign \bus[0] = 1'b1;
+    assign plain = \bus[0] ;
+endmodule
+)");
+
+    auto declaration = hdl.after("logic \\b");
+    auto refs = server.getDocReferences(lsp::ReferenceParams{
+        .context = {.includeDeclaration = true},
+        .textDocument = {.uri = hdl.m_uri},
+        .position = declaration.getPosition(),
+    });
+    REQUIRE(refs.has_value());
+    CHECK(getReferenceLines(*refs) == std::vector<lsp::uint>{2, 4, 5});
+
+    refs = server.getDocReferences(lsp::ReferenceParams{
+        .context = {.includeDeclaration = false},
+        .textDocument = {.uri = hdl.m_uri},
+        .position = declaration.getPosition(),
+    });
+    REQUIRE(refs.has_value());
+    CHECK(getReferenceLines(*refs) == std::vector<lsp::uint>{4, 5});
+
+    // `\plain ` and `plain` name the same signal.
+    refs = server.getDocReferences(lsp::ReferenceParams{
+        .context = {.includeDeclaration = true},
+        .textDocument = {.uri = hdl.m_uri},
+        .position = hdl.after("logic \\p").getPosition(),
+    });
+    REQUIRE(refs.has_value());
+    CHECK(getReferenceLines(*refs) == std::vector<lsp::uint>{3, 5});
+}
+
+TEST_CASE("Rename - Escaped Identifier") {
+    ServerHarness server;
+    auto hdl = server.openFile("test.sv", R"(module top;
+    logic \bus[0] ;
+    assign \bus[0] = 1'b1;
+endmodule
+)");
+
+    auto edit = server.getDocRename(lsp::RenameParams{
+        .textDocument = {.uri = hdl.m_uri},
+        .position = hdl.after("assign \\b").getPosition(),
+        .newName = "bus_0",
+    });
+    REQUIRE(edit.has_value());
+    REQUIRE(edit->changes.has_value());
+    auto& changes = *edit->changes;
+    REQUIRE(changes.size() == 1);
+    CHECK(hdl.withTextEdits(changes.begin()->second) == R"(module top;
+    logic bus_0 ;
+    assign bus_0 = 1'b1;
+endmodule
+)");
+}
