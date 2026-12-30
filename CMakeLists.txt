@@ -198,7 +198,7 @@ foreach(
   CMAKE_RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL
   CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG)
   if(NOT ${var})
-    set(${var} ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_INSTALL_BINDIR})
+    set(${var} ${CMAKE_CURRENT_BINARY_DIR}/bin)
   endif()
 endforeach()
 foreach(
@@ -214,7 +214,7 @@ foreach(
   CMAKE_LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL
   CMAKE_LIBRARY_OUTPUT_DIRECTORY_DEBUG)
   if(NOT ${var})
-    set(${var} ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR})
+    set(${var} ${CMAKE_CURRENT_BINARY_DIR}/lib)
   endif()
 endforeach()
 
