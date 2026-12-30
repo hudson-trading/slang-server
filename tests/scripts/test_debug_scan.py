@@ -52,6 +52,17 @@ class DebugScanTests(unittest.TestCase):
             self.assertEqual(process.stdout, "")
             return json.loads(output.read_text())
 
+    def test_bare_interface_port_references(self):
+        report = self.run_scan(
+            {
+                "bus.sv": "interface bus_if;\n logic sig;\n modport reader(input sig);\nendinterface\n",
+                "top.sv": "module plain(bus_if b); endmodule\nmodule qualified(bus_if.reader b); endmodule\nmodule top;\n bus_if link();\n plain p(link);\n qualified q(link);\nendmodule\n",
+            },
+            native=True,
+        )
+        self.assertGreater(sum(d["referenceChecks"] for d in report["documents"]), 0)
+        self.assertEqual(report["summary"]["issues"], 0)
+
     def test_clean_scan_and_selection(self):
         report = self.run_scan(
             {
