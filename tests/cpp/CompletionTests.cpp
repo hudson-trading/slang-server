@@ -53,6 +53,58 @@ lsp::InitializeParams makeCompletionResolveParams(std::vector<std::string> prope
 
 } // namespace
 
+TEST_CASE("Keyword completions follow the active LSP language mode", "[completions]") {
+    ServerHarness server;
+    auto source = R"(
+module top;
+
+endmodule
+)";
+    auto hasLabel = [](const std::vector<CompletionHandle>& items, std::string_view label) {
+        return std::ranges::any_of(items, [&](const CompletionHandle& item) {
+            return item.m_item.label == label;
+        });
+    };
+
+    // A .sv file explicitly set to Verilog must receive Verilog completions.
+    auto verilogMode = server.openFile("keyword_mode_verilog.sv", source, "verilog");
+    auto verilogItems = verilogMode.after("module top;\n    ").getCompletions();
+    CHECK(hasLabel(verilogItems, "assign"));
+    CHECK(hasLabel(verilogItems, "wire"));
+    CHECK(hasLabel(verilogItems, "reg"));
+    CHECK_FALSE(hasLabel(verilogItems, "logic"));
+    CHECK_FALSE(hasLabel(verilogItems, "always_ff"));
+    CHECK_FALSE(hasLabel(verilogItems, "always_comb"));
+    CHECK_FALSE(hasLabel(verilogItems, "always_latch"));
+    CHECK(hasLabel(verilogItems, "always @(*)"));
+    CHECK(hasLabel(verilogItems, "always @(posedge clk)"));
+    auto sequentialSnippet = std::ranges::find_if(verilogItems, [](const CompletionHandle& item) {
+        return item.m_item.label == "always @(posedge clk)";
+    });
+    REQUIRE(sequentialSnippet != verilogItems.end());
+    REQUIRE(sequentialSnippet->m_item.insertText.has_value());
+    CHECK(*sequentialSnippet->m_item.insertText ==
+          "always @(posedge ${1:clk}) begin\n\t$0\nend");
+
+    // A .v file explicitly set to SystemVerilog must retain SystemVerilog completions.
+    auto systemVerilogMode =
+        server.openFile("keyword_mode_systemverilog.v", source, "systemverilog");
+    auto systemVerilogItems = systemVerilogMode.after("module top;\n    ").getCompletions();
+    CHECK(hasLabel(systemVerilogItems, "logic"));
+    CHECK(hasLabel(systemVerilogItems, "always_ff"));
+    CHECK(hasLabel(systemVerilogItems, "always_comb"));
+    CHECK(hasLabel(systemVerilogItems, "always_latch"));
+    CHECK_FALSE(hasLabel(systemVerilogItems, "always @(*)"));
+    CHECK_FALSE(hasLabel(systemVerilogItems, "always @(posedge clk)"));
+
+    // When no recognized language ID is provided, .v falls back to Verilog.
+    auto extensionFallback = server.openFile("keyword_mode_fallback.v", source, "");
+    auto fallbackItems = extensionFallback.after("module top;\n    ").getCompletions();
+    CHECK(hasLabel(fallbackItems, "always @(*)"));
+    CHECK(hasLabel(fallbackItems, "always @(posedge clk)"));
+    CHECK_FALSE(hasLabel(fallbackItems, "always_ff"));
+}
+
 TEST_CASE("Macro completions follow definitions at the cursor", "[scan-gaps][macro]") {
     ServerHarness server;
     auto header = server.openFile("macro_values.svh", "`define VALUE(first) first\n");

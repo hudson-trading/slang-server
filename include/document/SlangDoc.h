@@ -14,6 +14,7 @@
 #include "lsp/URI.h"
 #include <memory>
 #include <optional>
+#include <string>
 #include <sys/types.h>
 #include <vector>
 
@@ -48,6 +49,9 @@ private:
 
     /// The URI of the document
     URI m_uri;
+
+    /// The editor's language identifier (e.g. "verilog" or "systemverilog").
+    std::string m_languageId;
 
     size_t m_wsRelativePathOffset;
 
@@ -99,6 +103,15 @@ public:
     const slang::BufferID getBuffer() const { return m_buffer.id; }
     const std::string_view getText() const;
     const URI& getURI() { return m_uri; }
+    std::string_view getLanguageId() const { return m_languageId; }
+    void setLanguageId(std::string_view languageId) {
+        if (!languageId.empty())
+            m_languageId = languageId;
+    }
+
+    /// Use the editor mode when known, falling back to the source extension otherwise.
+    bool isSystemVerilog() const;
+
     std::string_view getPath() const { return m_uri.getPath(); }
     std::string_view getWsRelativePath() const {
         return m_uri.getPath().substr(m_wsRelativePathOffset);

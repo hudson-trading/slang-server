@@ -47,17 +47,23 @@ DocumentHandle ServerHarness::openFile(std::string fileName) {
 }
 
 DocumentHandle ServerHarness::openFile(std::string fileName, std::string text) {
+    auto languageId = lsp::LanguageKindOptions::from_name<"systemverilog">().str();
+    return openFile(std::move(fileName), std::move(text), std::move(languageId));
+}
+
+DocumentHandle ServerHarness::openFile(std::string fileName, std::string text,
+                                       std::string languageId) {
     auto root = m_workspaceFolder ? (m_workspaceFolder->uri.getPath()) : findSlangRoot();
     auto uri = URI::fromFile(root / fileName);
 
     onDocDidOpen(lsp::DidOpenTextDocumentParams{
         .textDocument = lsp::TextDocumentItem{
             .uri = uri,
-            .languageId = lsp::LanguageKindOptions::from_name<"systemverilog">().str(),
+            .languageId = languageId,
             .version = 1,
             .text = text}});
 
-    return DocumentHandle(*this, uri, text);
+    return DocumentHandle(*this, uri, text, std::move(languageId));
 }
 
 bool ServerHarness::hasDefinition(const lsp::DefinitionParams& params) {
@@ -197,8 +203,9 @@ std::optional<std::vector<lsp::Location>> ServerHarness::getDocReferences(
 
 // ------------------- DocumentHandle -------------------
 
-DocumentHandle::DocumentHandle(ServerHarness& server, URI uri, std::string text) :
-    m_text(std::move(text)), m_uri(uri), m_server(server) {
+DocumentHandle::DocumentHandle(ServerHarness& server, URI uri, std::string text,
+                               std::string languageId) :
+    m_text(std::move(text)), m_uri(uri), m_server(server), m_languageId(std::move(languageId)) {
     doc = m_server.getDoc(m_uri);
 }
 
@@ -303,7 +310,7 @@ void DocumentHandle::open() {
     m_server.onDocDidOpen(lsp::DidOpenTextDocumentParams{
         .textDocument = lsp::TextDocumentItem{
             .uri = m_uri,
-            .languageId = lsp::LanguageKindOptions::from_name<"systemverilog">().str(),
+            .languageId = m_languageId,
             .version = 1,
             .text = m_text}});
     state = DocState::Open;

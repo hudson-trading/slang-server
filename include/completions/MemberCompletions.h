@@ -61,7 +61,8 @@ protected:
                                const slang::ast::Scope* scope, CompletionContextKind contextKind,
                                const slang::ast::Scope* originalScope, std::string_view documentUri,
                                bool labelOnly = false, bool deferCallableEdit = false,
-                               ScopeTraversal traversal = ScopeTraversal::Lexical);
+                               ScopeTraversal traversal = ScopeTraversal::Lexical,
+                               bool systemVerilog = true);
 
     static lsp::CompletionItem getHierarchicalCompletion(const slang::ast::Symbol& parentSymbol,
                                                          const slang::ast::Symbol& symbol,

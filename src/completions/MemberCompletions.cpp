@@ -176,7 +176,8 @@ public:
                                             followedByCall, resolvesCompletionEdits(dispatch)));
         if (context.scope) {
             addCompletions(results, context.scope, context.kind, context.scope, doc->getURI().str(),
-                           followedByCall, resolvesCompletionEdits(dispatch));
+                           followedByCall, resolvesCompletionEdits(dispatch),
+                           ScopeTraversal::Lexical, doc->isSystemVerilog());
         }
     }
 };
@@ -874,11 +875,12 @@ void MemberCompletionQuery::addCompletions(std::vector<lsp::CompletionItem>& res
                                            CompletionContextKind contextKind,
                                            const slang::ast::Scope* originalScope,
                                            std::string_view documentUri, bool labelOnly,
-                                           bool deferCallableEdit, ScopeTraversal traversal) {
+                                           bool deferCallableEdit, ScopeTraversal traversal,
+                                           bool systemVerilog) {
 
     if (traversal == ScopeTraversal::Lexical &&
         contextKind == CompletionContextKind::ModuleMember) {
-        addKeywordCompletions(results);
+        addKeywordCompletions(results, systemVerilog);
     }
 
     if (!scope) {
@@ -978,7 +980,8 @@ void MemberCompletionQuery::addCompletions(std::vector<lsp::CompletionItem>& res
                     if (package != nullptr) {
                         INFO("Adding wildcard imports from package {}", package->name);
                         addCompletions(results, package, contextKind, originalScope, documentUri,
-                                       labelOnly, deferCallableEdit, ScopeTraversal::Imported);
+                                       labelOnly, deferCallableEdit, ScopeTraversal::Imported,
+                                       systemVerilog);
                     }
                 }
             }

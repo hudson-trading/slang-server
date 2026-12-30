@@ -12,6 +12,6 @@
 
 namespace server::completions {
 
-void addKeywordCompletions(std::vector<lsp::CompletionItem>& results);
+void addKeywordCompletions(std::vector<lsp::CompletionItem>& results, bool systemVerilog);
 
 } // namespace server::completions
