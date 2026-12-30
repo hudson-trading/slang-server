@@ -145,8 +145,8 @@
   ],
   "folding": {
     "markers": {
-      "start": "^[ \\t\\n]*(?://[ \\t\\n]*#?region|`(?:ifdef|ifndef|elsif|else)\\b|\\b(?:(?:macro)?module|class|task|function|interface|property|sequence|package|program)\\b)",
-      "end": "^[ \\t\\n]*(?://[ \\t\\n]*#?endregion|`(?:elsif|else|endif)\\b|\\b(?:endmodule|endclass|endtask|endfunction|endinterface|endproperty|endsequence|endpackage|endprogram)\\b)"
+      "start": "^[ \\t\\n]*(?://[ \\t\\n]*#?region|`(?:ifdef|ifndef)\\b|\\b(?:(?:macro)?module|class|task|function|interface|property|sequence|package|program)\\b)",
+      "end": "^[ \\t\\n]*(?://[ \\t\\n]*#?endregion|`endif\\b|\\b(?:endmodule|endclass|endtask|endfunction|endinterface|endproperty|endsequence|endpackage|endprogram)\\b)"
     }
   }
 }
