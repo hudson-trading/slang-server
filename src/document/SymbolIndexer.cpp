@@ -333,7 +333,8 @@ void SymbolIndexer::handle(const slang::ast::InstanceArraySymbol& sym) {
         auto& definition = result.definition->as<slang::ast::DefinitionSymbol>();
         auto& inst = slang::ast::InstanceSymbol::createInvalid(parentScope->getCompilation(),
                                                                definition);
-        inst.setParent(*parentScope);
+        // Look up connections from the array's position, not the start of the scope
+        inst.setParent(*parentScope, sym.getIndex());
         indexInstanceSyntax(instSyntax, inst.body, definition, &inst, sym.getParentScope());
     }
 }

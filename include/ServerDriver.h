@@ -260,6 +260,14 @@ private:
     /// @brief Publish diagnostics for the active full compilation, optionally prioritizing a URI
     void publishCompilationDiagnostics(const URI* priorityUri = nullptr);
 
+    /// Collect references. A rename treats the port and signal of an implicit port connection as
+    /// separate names, and other requests join them.
+    std::optional<std::vector<lsp::Location>> findReferences(const URI& uri,
+                                                             const lsp::Position& position,
+                                                             bool includeDeclaration,
+                                                             bool forRename,
+                                                             const lsp::RequestContext& ctx);
+
     /// Helper to add member references to the references vector
     void addMemberReferences(std::vector<lsp::Location>& references,
                              const ast::Symbol& parentSymbol, const ast::Symbol& targetSymbol,

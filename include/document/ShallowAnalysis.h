@@ -163,6 +163,17 @@ public:
     slang::SmallVector<const slang::ast::Symbol*, 2> getSymbolsAtToken(
         const slang::parsing::Token* node) const;
 
+    /// The two symbols named by an implicit port connection such as `.clk`.
+    struct ImplicitPort {
+        /// Null when the module or its port isn't known.
+        const slang::ast::Symbol* port = nullptr;
+        /// Null when no signal with the port's name is in scope, or the port isn't known.
+        const slang::ast::Symbol* signal = nullptr;
+    };
+
+    /// @brief Gets both sides of an implicit port connection from its name token, if it is one
+    std::optional<ImplicitPort> getImplicitPort(const slang::parsing::Token* token) const;
+
     /// @brief Gets the implicit per-iteration parameters for a loop-header genvar token.
     std::span<const slang::ast::ParameterSymbol* const> getGenvarIterationParametersAtToken(
         const slang::parsing::Token* node) const;
