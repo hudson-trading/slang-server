@@ -39,6 +39,10 @@ struct Indexer {
     // Configure threading
     void setNumThreads(uint32_t numThreads) { numThreads_ = numThreads; }
 
+    /// Options for parsing indexed files, such as the configured defines, so that indexing
+    /// follows the same conditional branches as the server's own parses.
+    void setParseOptions(const slang::Bag& options);
+
     //////////////////////////////////////////
     // Updating interface
     //////////////////////////////////////////
@@ -262,6 +266,8 @@ private:
 
     // Core indexing function that splits work across threads
     std::vector<IndexedPath> indexPaths(const std::vector<std::filesystem::path>& paths) const;
+
+    slang::Bag parseOptions_;
 
     // Threading - uses reader-writer lock pattern
     uint32_t numThreads_ = 0;

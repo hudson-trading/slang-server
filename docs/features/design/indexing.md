@@ -6,7 +6,7 @@ The indexer uses multithreading to rapidly index your repo. Crawling a file syst
 
 Configured external roots supplement the default workspace scan. An explicit workspace directory, an ancestor covering the workspace, or an empty `dirs` entry suppresses the default. Each entry's exclusions apply to its own roots. Auto-configure uses the same rule to add a separate workspace entry alongside external-only roots, including external roots inherited from user or local configuration.
 
-In each syntax tree parsed, it indexes the top level symbols like moduldes, packages, etc, as well as references to other top level symbols. If no top level symbols were found, it'll instead index the macros defined in that file.
+In each syntax tree parsed, it indexes the top level symbols like moduldes, packages, etc, as well as references to other top level symbols. If no top level symbols were found, it'll instead index the macros defined in that file. It parses each file with the configured defines, so it follows the same `` `ifdef `` branches as the server's other parses. A configuration reload reindexes with the new defines before it reanalyzes open files.
 
 The index also tracks filenames, including headers that contain fragments of a class or package. Auto-configure derives candidate include directories from existing quoted include spellings with a unique matching file. Includes resolved relative to their own file do not suggest search directories for other files. Matching uses the entire relative include path: `detail/types.svh` matches a file ending in `detail/types.svh`.
 

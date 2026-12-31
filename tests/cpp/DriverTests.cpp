@@ -530,6 +530,52 @@ TEST_CASE("Included header stops sharing when its include becomes inactive") {
     CHECK(header.doc->getSyntaxTree()->getSourceBufferIds()[0] == header.doc->getBuffer());
 }
 
+TEST_CASE("Include context follows includes that configured defines enable") {
+    auto flag = GENERATE("-DCHECKS", "+define+CHECKS");
+    CAPTURE(flag);
+    auto root = fs::weakly_canonical(fs::temp_directory_path()) /
+                fmt::format("slang_configured_define_include_{}", slang::OS::getpid());
+    fs::create_directories(root / ".slang");
+    slang::ScopeGuard cleanup([&] { fs::remove_all(root); });
+    const std::string checksText = "assert property (@(posedge clk) value);\n";
+    const std::string topText = "module top(input logic clk, input logic value);\n"
+                                "`ifdef CHECKS\n"
+                                "`include \"checks.sv\"\n"
+                                "`endif\n"
+                                "endmodule\n";
+    const auto config = root / ".slang" / "server.json";
+    const auto flagConfig = fmt::format(R"({{"flags":"{}"}})", flag);
+    std::ofstream(config) << flagConfig;
+    std::ofstream(root / "checks.sv") << checksText;
+    std::ofstream(root / "top.sv") << topText;
+    ServerHarness server(lsp::InitializeParams{
+        .workspaceFolders = {
+            {lsp::WorkspaceFolder{URI::fromFile(root), "configured_define_include"}}}});
+
+    // Opened before its includer, the file is analyzed in the includer's context
+    auto checks = server.openFile("checks.sv", checksText);
+    CHECK(checks.getDiagnostics().empty());
+    CHECK(checks.before("clk)").hasDefinition());
+    auto lenses = server.getDocCodeLens({.textDocument = {checks.m_uri}});
+    REQUIRE(lenses);
+    REQUIRE(lenses->size() == 1);
+    REQUIRE(lenses->front().command);
+    CHECK(lenses->front().command->title == "Included by top.sv:3");
+    // The configured define isn't indexed as a macro of the files that it applies to
+    CHECK(server.m_indexer.getFilesForMacro("CHECKS").empty());
+
+    // A reload reindexes with the new defines before it reanalyzes the open file
+    auto reload = [&](std::string_view text) {
+        std::ofstream(config) << text;
+        server.onWorkspaceDidChangeWatchedFiles(
+            {.changes = {{URI::fromFile(config), lsp::FileChangeType::Changed}}});
+    };
+    reload("{}");
+    CHECK_FALSE(checks.getDiagnostics().empty());
+    reload(flagConfig);
+    CHECK(checks.getDiagnostics().empty());
+}
+
 TEST_CASE("Editing and saving includers updates shared header context") {
     ServerHarness server("header_context");
     auto first = server.openFile("first_pkg.sv");

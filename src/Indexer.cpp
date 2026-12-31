@@ -239,10 +239,25 @@ std::vector<Indexer::IndexedPath> Indexer::indexPaths(const std::vector<fs::path
 
     // Lambda that processes a range of files
     // Creates its own SourceManager and options to avoid contention when threaded
-    auto processRange = [&loadResults, &paths](size_t start, size_t end) {
+    auto processRange = [this, &loadResults, &paths](size_t start, size_t end) {
         SourceManager sourceManager;
-        Bag options;
-        options.set(PreprocessorOptions{.maxIncludeDepth = 0});
+        Bag options = parseOptions_;
+        auto ppOptions = options.getOrDefault<PreprocessorOptions>();
+        ppOptions.maxIncludeDepth = 0;
+
+        // Define the configured macros once for the range, rather than in each file's
+        // preprocessor, which would parse every definition again for each file
+        BumpAllocator configuredAlloc;
+        std::vector<const syntax::DefineDirectiveSyntax*> configuredMacros;
+        if (!ppOptions.predefines.empty()) {
+            options.set(ppOptions);
+            Diagnostics configuredDiagnostics;
+            Preprocessor configured(sourceManager, configuredAlloc, configuredDiagnostics, options,
+                                    {});
+            configuredMacros = configured.getDefinedMacros();
+            ppOptions.predefines.clear();
+        }
+        options.set(ppOptions);
 
         SmallVector<char> bufferData;
         for (size_t i = start; i < end; i++) {
@@ -257,7 +272,7 @@ std::vector<Indexer::IndexedPath> Indexer::indexPaths(const std::vector<fs::path
 
             BumpAllocator alloc;
             Diagnostics diagnostics;
-            Preprocessor preprocessor(sourceManager, alloc, diagnostics, options, {});
+            Preprocessor preprocessor(sourceManager, alloc, diagnostics, options, configuredMacros);
             preprocessor.pushSource(buffer);
             Parser parser(preprocessor, options);
 
@@ -277,7 +292,11 @@ std::vector<Indexer::IndexedPath> Indexer::indexPaths(const std::vector<fs::path
                          return decl->kind == syntax::SyntaxKind::ClassDeclaration;
                      })) {
                 // If an svh file contains a class, it's likely actually included in a package
-                extractMacros(preprocessor.getDefinedMacros(), sourceManager, buffer.id, dest);
+                auto macros = preprocessor.getDefinedMacros();
+                std::erase_if(macros, [&](const auto* macro) {
+                    return std::ranges::find(configuredMacros, macro) != configuredMacros.end();
+                });
+                extractMacros(macros, sourceManager, buffer.id, dest);
             }
         }
     };
@@ -295,6 +314,11 @@ std::vector<Indexer::IndexedPath> Indexer::indexPaths(const std::vector<fs::path
 }
 
 Indexer::Indexer() = default;
+
+void Indexer::setParseOptions(const slang::Bag& options) {
+    IndexWriteGuard guard(*this);
+    parseOptions_ = options;
+}
 
 const fs::path* Indexer::internUri(const fs::path& path) {
     auto [it, inserted] = uniqueUris_.insert(path);

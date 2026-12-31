@@ -883,20 +883,51 @@ bool SlangServer::loadConfig(const Config& config, bool forceIndexing, bool requ
                 m_client.showInfo("Using build file: " + *buildfile);
         }
     }
+    // Reindex before the new driver analyzes open documents, so that their include contexts and
+    // dependencies follow the new defines
+    auto reindex = [&](const ServerDriver& driver) {
+        m_indexer.setParseOptions(driver.options);
+        if (!config.indexGlobs.get().empty() || !config.excludeDirs.get().empty()) {
+            // Deprecated config globs
+            WARN("Using legacy indexGlobs or excludeDirs from config, please migrate to 'index' "
+                 "field");
+            auto indexGlobs = config.getIndexGlobs();
+            if (forceIndexing || (m_config.getIndexGlobs() != indexGlobs ||
+                                  (m_config.excludeDirs.value() != config.excludeDirs.value()))) {
+                INFO("Updating index globs");
+                if (!m_workspaceFolder) {
+                    // Filter to abs path globs if there's no workspace folder
+                    std::vector<std::string> filtered;
+                    std::copy_if(indexGlobs.begin(), indexGlobs.end(), std::back_inserter(filtered),
+                                 [](const auto& glob) {
+                                     return std::filesystem::path(glob).is_absolute();
+                                 });
+                    indexGlobs = std::move(filtered);
+                }
+                INFO("Indexing with globs: {}", fmt::join(indexGlobs, ", "));
+                m_indexer.setNumThreads(config.indexingThreads.value());
+                m_indexer.startIndexing(indexGlobs, config.excludeDirs.value(), false,
+                                        config.env.value());
+            }
+        }
+        else if (forceIndexing) {
+            m_indexer.setNumThreads(config.indexingThreads.value());
+            m_indexer.startIndexing(config.index.value(), workspacePath, false, config.env.value());
+        }
+    };
     std::unique_ptr<ServerDriver> newDriver;
     if (buildfile) {
         newDriver = ServerDriver::createFromFileLists(m_indexer, m_client, config, {*buildfile},
                                                       workspacePath, m_driver.get(),
-                                                      requireValidConfig);
+                                                      requireValidConfig, reindex);
     }
     else {
         newDriver = ServerDriver::createForExplore(m_indexer, m_client, config, workspacePath,
-                                                   m_driver.get(), requireValidConfig);
+                                                   m_driver.get(), requireValidConfig, reindex);
     }
     if (!newDriver)
         return false;
 
-    auto old_config = m_config;
     m_config = config;
     m_formatters.clear();
     for (const auto& entry : config.formatters.value()) {
@@ -920,38 +951,6 @@ bool SlangServer::loadConfig(const Config& config, bool forceIndexing, bool requ
     m_topFile.reset();
     m_configReloadPending = false;
     m_driver->diagClient->pushDiags();
-
-    if (!m_config.indexGlobs.get().empty() || !m_config.excludeDirs.get().empty()) {
-        // Deprecated config globs
-        WARN("Using legacy indexGlobs or excludeDirs from config, please migrate to 'index' "
-             "field");
-        auto indexGlobs = m_config.getIndexGlobs();
-        if (forceIndexing || (old_config.getIndexGlobs() != indexGlobs ||
-                              (old_config.excludeDirs.value() != m_config.excludeDirs.value()))) {
-            INFO("Updating index globs");
-            if (!m_workspaceFolder) {
-                // Filter to abs path globs if there's no workspace folder
-                std::vector<std::string> filtered;
-                std::copy_if(indexGlobs.begin(), indexGlobs.end(), std::back_inserter(filtered),
-                             [](const auto& glob) {
-                                 return std::filesystem::path(glob).is_absolute();
-                             });
-                indexGlobs = std::move(filtered);
-            }
-            INFO("Indexing with globs: {}", fmt::join(indexGlobs, ", "));
-            m_indexer.setNumThreads(m_config.indexingThreads.value());
-            m_indexer.startIndexing(indexGlobs, m_config.excludeDirs.value(), false,
-                                    m_config.env.value());
-        }
-    }
-    else if (forceIndexing) {
-        auto maybePath = m_workspaceFolder.has_value()
-                             ? std::optional<std::string_view>(m_workspaceFolder->uri.getPath())
-                             : std::nullopt;
-
-        m_indexer.setNumThreads(m_config.indexingThreads.value());
-        m_indexer.startIndexing(m_config.index.value(), maybePath, false, m_config.env.value());
-    }
 
     // Send config to editor client if it needs to parse general configs
     m_client.setConfig(m_config);

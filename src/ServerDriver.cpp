@@ -333,12 +333,14 @@ void ServerDriver::copyOpenDocumentsFrom(const ServerDriver* oldDriver) {
 std::unique_ptr<ServerDriver> ServerDriver::createForExplore(
     Indexer& indexer, SlangLspClient& client, const Config& config,
     std::optional<std::string_view> workspaceFolder, const ServerDriver* oldDriver,
-    bool requireValidConfig) {
+    bool requireValidConfig, const BeforeAnalysis& beforeAnalysis) {
     auto newDriver = std::make_unique<ServerDriver>(indexer, client, config,
                                                     std::vector<std::string>{}, workspaceFolder,
                                                     requireValidConfig);
     if (requireValidConfig && !newDriver->m_configLoaded)
         return nullptr;
+    if (beforeAnalysis)
+        beforeAnalysis(*newDriver);
     newDriver->copyOpenDocumentsFrom(oldDriver);
     return newDriver;
 }
@@ -346,11 +348,13 @@ std::unique_ptr<ServerDriver> ServerDriver::createForExplore(
 std::unique_ptr<ServerDriver> ServerDriver::createFromFileLists(
     Indexer& indexer, SlangLspClient& client, const Config& config,
     std::vector<std::string> buildfiles, std::optional<std::string_view> workspaceFolder,
-    const ServerDriver* oldDriver, bool requireValidConfig) {
+    const ServerDriver* oldDriver, bool requireValidConfig, const BeforeAnalysis& beforeAnalysis) {
     auto newDriver = std::make_unique<ServerDriver>(indexer, client, config, std::move(buildfiles),
                                                     workspaceFolder, requireValidConfig);
     if (requireValidConfig && !newDriver->m_configLoaded)
         return nullptr;
+    if (beforeAnalysis)
+        beforeAnalysis(*newDriver);
 
     std::vector<std::shared_ptr<SlangDoc>> buildDocuments;
     buildDocuments.reserve(newDriver->docs.size());
