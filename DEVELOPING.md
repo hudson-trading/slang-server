@@ -2,14 +2,14 @@
 
 ## Building
 
-Configure your compiler, e.g.
+To build with Clang, set the compiler environment variables before configuring CMake:
 
 ```bash
 export PATH="/your/path/to/clang-20-tools/bin/:$PATH"
-export CMAKE_CXX_COMPILER=clang++
-export CXX=clang++
-export CX=clang-20
 export CC=clang-20
+export CXX=clang++
+# CMake caches compiler choices on first configure.
+# Use a fresh build directory when changing compilers.
 ```
 
 Run `cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=1  -DCMAKE_BUILD_TYPE=DEBUG` to configure cmake.
